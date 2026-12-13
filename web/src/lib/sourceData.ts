@@ -150,7 +150,8 @@ async function cached<T>(
   ttl: number,
   bypass: boolean,
   signal: AbortSignal,
-  read: () => Promise<T>
+  read: () => Promise<T>,
+  compact: (value: T) => T = (value) => value
 ): Promise<T> {
   if (!bypass) {
     const hit = await storage()
@@ -164,7 +165,7 @@ async function cached<T>(
   void storage()
     .then(async (d) => {
       const tx = d.transaction('cache', 'readwrite');
-      await tx.store.put({ value, time: Date.now() }, key);
+      await tx.store.put({ value: compact(value), time: Date.now() }, key);
       const size = await tx.store.count();
       if (size > 96) {
         const oldest = await tx.store.index('time').getAllKeys(undefined, size - 96);
@@ -198,13 +199,14 @@ export function searchItems(
           true,
           items.some((m) => titleKey(m.title) === titleKey(term))
         );
-        // Resolve playback URLs afresh only when a title is opened.
-        return items.map((m) => ({ ...m, episodes: [] }));
+        return items;
       } catch (e) {
         if (!signal.aborted) observe(s, 'search', 0, false);
         throw e;
       }
-    }
+    },
+    // Use search results to skip duplicate streams in this session only.
+    (items) => items.map((m) => ({ ...m, episodes: [] }))
   );
 }
 export function liveList(s: Source, signal: AbortSignal, refresh: boolean) {

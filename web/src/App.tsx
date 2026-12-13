@@ -223,7 +223,7 @@ export default function App() {
     setPending(null);
     setEditions([]);
     setManual(false);
-    tried.current.clear();
+    tried.current = new Set();
     setDetail(null);
     setDetailError('');
     setDetailLoading(false);
@@ -358,7 +358,7 @@ export default function App() {
     fromShelf = false
   ) => {
     setManual(switching);
-    tried.current.clear();
+    tried.current = new Set();
     const previous =
       switching && (!detail?.movie.year || !movie.year || detail.movie.year === movie.year)
         ? detail?.episode
@@ -513,7 +513,7 @@ export default function App() {
   }, [!!anchor, view]);
   const openingKey = detail ? recordKey(detail.source, detail.movie) : '';
   const chooseEpisode = (episode: Episode, start = 0) => {
-    tried.current.clear();
+    tried.current = new Set();
     if (!detail?.episode) window.scrollTo(0, 0);
     setDetail((old) =>
       old
@@ -611,7 +611,7 @@ export default function App() {
     const signal = controller?.signal;
     const start = position || detail.start;
     function switchTo(movie: Movie, source: Source, episode: Episode) {
-      if (signal?.aborted || !seen.has(current.url)) return;
+      if (signal?.aborted || tried.current !== seen || !seen.has(current.url)) return;
       setDetail((old) => (old === detail ? { movie, source, episode, start } : old));
       setLine(episode.line);
       notify('已自动切换至 ' + source.name + ' · ' + episode.line);
@@ -634,7 +634,9 @@ export default function App() {
     for (const { source, movie } of options
       .sort((a, b) => score(b.source) - score(a.source))
       .slice(0, 3)) {
-      if (signal?.aborted || !seen.has(current.url)) return;
+      if (signal?.aborted || tried.current !== seen || !seen.has(current.url)) return;
+      const known = movie.episodes.filter((ep) => matchEpisode([ep], current, false));
+      if (known.length && known.every((ep) => seen.has(ep.url))) continue;
       try {
         const fresh = (await cms(source, 'detail', { ids: movie.id }, signal)).items[0];
         if (
@@ -913,7 +915,7 @@ export default function App() {
                       aria-pressed={!manual}
                       onClick={() => {
                         setManual(false);
-                        tried.current.clear();
+                        tried.current = new Set();
                       }}
                     >
                       自动换线
@@ -1040,7 +1042,7 @@ export default function App() {
                               className={line === l ? 'active' : ''}
                               onClick={() => {
                                 setManual(true);
-                                tried.current.clear();
+                                tried.current = new Set();
                                 if (!detail.episode) {
                                   setLine(l);
                                   return;
