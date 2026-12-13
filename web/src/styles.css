@@ -3082,3 +3082,10 @@ img {
     min-height: 38px;
   }
 }
+.playback-options .route-mode {
+  padding-top: 10px;
+  flex-wrap: wrap;
+}
+.route-mode small {
+  color: #bbbcc6;
+}

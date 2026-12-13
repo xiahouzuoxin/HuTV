@@ -53,3 +53,23 @@ export function matchEpisode(
       : undefined)
   );
 }
+
+// Search cards use strict grouping. In detail, a missing category is compatible,
+// but a different year or a known movie/series conflict must never auto-switch.
+export function sameEdition(a: Movie, b: Movie) {
+  return (
+    titleKey(a.title) === titleKey(b.title) &&
+    a.year === b.year &&
+    (!mediaKind(a) || !mediaKind(b) || mediaKind(a) === mediaKind(b))
+  );
+}
+
+export function mergeEditions(...lists: Edition[][]) {
+  const seen = new Set<string>();
+  return lists.flat().filter(({ source, movie }) => {
+    const key = JSON.stringify([source.id, movie.id]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
