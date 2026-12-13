@@ -10,6 +10,7 @@ struct PlaybackSourceSelection {
 }
 
 struct PlaybackSourcePicker: View {
+    @Binding var automatic: Bool
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
     let source: TVBoxSite
@@ -25,10 +26,11 @@ struct PlaybackSourcePicker: View {
     var body: some View {
         NavigationStack {
             List {
+                Toggle("播放失败时自动换线", isOn: $automatic)
                 Section {
                     Toggle("保留当前播放进度", isOn: $keepPosition)
                 } footer: {
-                    Text("不同源的片头、时长可能不同，切换后可手动调整进度。不会自动匹配或切换影片。")
+                    Text("不同源的片头、时长可能不同，切换后可手动调整进度。手动选择后将关闭自动换线。")
                 }
                 Section("当前影片的播放线路") {
                     if loading {
@@ -89,12 +91,12 @@ private struct EpisodeSourceChoices: View {
                         ForEach(episodes.filter { $0.line == line }) { episode in
                             Button {
                                 onSelect(PlaybackSourceSelection(item: item, source: source, episodes: episodes,
-                                                               episode: episode, keepPosition: keepPosition, detail: detail))
+                                                               episode: episode, keepPosition: keepPosition && episode.episodeKey == current.episodeKey, detail: detail))
                             } label: {
                                 HStack {
                                     Text(episode.name)
                                     Spacer()
-                                    if episode.name == current.name {
+                                    if episode.episodeKey == current.episodeKey {
                                         Text("同名集数").font(.caption).foregroundStyle(.secondary)
                                     }
                                     if !episode.isDirectMedia {
@@ -133,7 +135,7 @@ private struct AlternateSourceSearch: View {
     }
 
     private var sources: [SearchSource] {
-        store.warehouses.flatMap { warehouse in
+        store.availableWarehouses.flatMap { warehouse in
             warehouse.config.sites.compactMap { site in
                 ContentProviderFactory.make(for: site, namespace: warehouse.id.uuidString).map {
                     SearchSource(provider: $0, title: warehouse.config.sites.count == 1 ? warehouse.name : "\(warehouse.name) · \(site.name)")

@@ -22,6 +22,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        @Bindable var directory = store.directory
         Form {
             SettingsGroup("播放设置") {
                 SettingsOption("AVPlayer 使用系统播放能力；VLC 兼容更多格式。切换内核会尝试保留进度。") {
@@ -46,35 +47,48 @@ struct SettingsView: View {
                     }.tint(Color.secondary)
                 }
             }
-            SettingsGroup("订阅与搜索") {
-                SettingsOption(autoRefresh
-                    ? "仅在前台定时刷新；在线 JSON 列表需开启跟随链接。"
-                    : "已关闭自动刷新。可在订阅页下拉手动更新。") {
-                    Toggle("自动刷新订阅", isOn: $autoRefresh)
-                }
-                if autoRefresh {
-                    Picker("刷新间隔", selection: $refreshHours) {
-                        ForEach([1, 6, 12, 24], id: \.self) { hours in
-                            Text("\(hours) 小时").tag(hours)
-                        }
-                    }.tint(Color.secondary)
-                }
-                SettingsLink("在线 JSON 列表（\(store.feeds.count)）") { showingFeeds = true }
-                if !store.lastRefreshErrors.isEmpty {
-                    Text("部分订阅更新失败，可下拉重试，原有内容已保留。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                SettingsOption("添加缺少的点播和直播源，不重复添加已有订阅。") {
-                    Button("添加缺少的默认源") {
-                        store.addDefaultSubscriptions()
-                        defaultsAdded = true
+            SettingsGroup("片源") {
+                Toggle("自动管理片源", isOn: $directory.enabled)
+                if directory.enabled {
+                    SettingsOption("每天检查一次公共目录。立即更新只读取已发布的目录，原有订阅会保留。") {
+                        Button(directory.busy ? "正在检查…" : "立即更新") {
+                            Task { await directory.refresh(force: true) }
+                        }.disabled(directory.busy)
                     }
+                    if !directory.status.isEmpty { Text(directory.status).font(.footnote) }
                 }
-                if defaultsAdded { Text(store.lastPersistenceError ?? "默认源已添加").font(.footnote) }
-                SettingsOption("其余源排队，下次搜索生效。并发过高可能增加网络和设备负担。") {
-                    Picker("搜索并发数", selection: $searchConcurrency) {
-                        ForEach([2, 4, 6, 8], id: \.self) { Text("\($0) 个源").tag($0) }
-                    }.tint(Color.secondary)
+                DisclosureGroup("高级设置") {
+                    NavigationLink("订阅管理") { WarehouseListView() }
+
+                    SettingsOption(autoRefresh
+                        ? "仅在前台定时刷新；在线 JSON 列表需开启跟随链接。"
+                        : "已关闭自动刷新。可在订阅管理中下拉手动更新。") {
+                        Toggle("自动刷新订阅", isOn: $autoRefresh)
+                    }
+                    if autoRefresh {
+                        Picker("刷新间隔", selection: $refreshHours) {
+                            ForEach([1, 6, 12, 24], id: \.self) { hours in
+                                Text("\(hours) 小时").tag(hours)
+                            }
+                        }.tint(Color.secondary)
+                    }
+                    SettingsLink("在线 JSON 列表（\(store.feeds.count)）") { showingFeeds = true }
+                    if !store.lastRefreshErrors.isEmpty {
+                        Text("部分订阅更新失败，可下拉重试，原有内容已保留。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    SettingsOption("添加缺少的点播和直播源，不重复添加已有订阅。") {
+                        Button("添加缺少的默认源") {
+                            store.addDefaultSubscriptions()
+                            defaultsAdded = true
+                        }
+                    }
+                    if defaultsAdded { Text(store.lastPersistenceError ?? "默认源已添加").font(.footnote) }
+                    SettingsOption("其余源排队，下次搜索生效。并发过高可能增加网络和设备负担。") {
+                        Picker("搜索并发数", selection: $searchConcurrency) {
+                            ForEach([2, 4, 6, 8], id: \.self) { Text("\($0) 个源").tag($0) }
+                        }.tint(Color.secondary)
+                    }
                 }
             }
             StorageSettingsSections()

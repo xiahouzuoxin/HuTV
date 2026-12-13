@@ -1,130 +1,166 @@
 import SwiftUI
 
-struct SearchDiscoveryView: View {
-    let searches: [String]
-    let hasSources: Bool
-    let onSearch: (String) -> Void
-    let onRemove: (String) -> Void
-    let onClear: () -> Void
-    @State private var category: DoubanHotCategory = .movie
-    @State var hot = DoubanHotModel()
-    @State private var refresh = 0
-    @State private var movieTag = "热门"
-    @State private var tvTag = "热门"
-    private var selectedTag: String { category == .movie ? movieTag : tvTag }
+let cinemaColumns = [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 12)]
+
+struct CinemaPoster: View {
+    let title: String
+    let url: URL?
+    let rating: MediaRating?
+    var subtitle = ""
+    var douban = false
 
     var body: some View {
-        GeometryReader { geometry in
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if douban { DoubanPosterView(url: url) }
+                else {
+                    Rectangle().fill(.white.opacity(0.08)).aspectRatio(2.0 / 3, contentMode: .fit)
+                        .overlay {
+                            AsyncImage(url: url) { image in image.resizable().scaledToFill() }
+                                placeholder: { Image(systemName: "film") }
+                        }.clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+            }.overlay(alignment: .topTrailing) {
+                if let rating { MediaRatingBadge(rating: rating).padding(5) }
+            }
+            Text(title).font(.subheadline.bold()).lineLimit(1)
+            if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct SearchDiscoveryView: View {
+    @Environment(HistoryStore.self) private var history
+    @State private var section = "推荐"
+    @State private var tag = "热门"
+    @State private var movies = DoubanHotModel()
+    @State private var series = DoubanHotModel()
+    @State private var latest = DoubanHotModel()
+    @State private var filtered = DoubanHotModel()
+    private var category: DoubanHotCategory { section == "电影" ? .movie : .tv }
+
+    var body: some View {
+        VStack {
+            Picker("片库", selection: $section) {
+                ForEach(["推荐", "电影", "剧集"], id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented).padding(.horizontal)
+                .onChange(of: section) { tag = "热门" }
             ScrollView {
-                if geometry.size.width >= 650 {
-                    HStack(alignment: .top, spacing: 24) {
-                        history.frame(width: min(200, geometry.size.width * 0.22))
-                        popular.frame(maxWidth: .infinity, alignment: .leading)
-                    }.padding(16)
-                } else {
-                    VStack(alignment: .leading, spacing: 24) {
-                        history
-                        popular
-                    }.padding(16)
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    if section == "推荐" {
+                        if !movies.items.isEmpty { featured }
+                        resumeShelf
+                        shelf("热门电影", movies, .movie)
+                        shelf("热门剧集", series, .tv)
+                        shelf("最新电影", latest, .movie, "最新")
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                ForEach(category.tags, id: \.self) { value in
+                                    Button(value) { tag = value }.buttonStyle(.bordered)
+                                        .tint(value == tag ? Color.red : .secondary)
+                                }
+                            }
+                        }
+                        status(filtered, category, tag)
+                        LazyVGrid(columns: cinemaColumns, spacing: 16) {
+                            ForEach(filtered.items) { poster($0) }
+                        }
+                    }
+                }.padding()
+            }.id(section)
+        }
+        .task { await movies.load(.movie) }
+        .task { await series.load(.tv) }
+        .task { await latest.load(.movie, tag: "最新") }
+        .task(id: section + tag) {
+            if section != "推荐" { await filtered.load(category, tag: tag) }
+        }
+    }
+
+    private var featured: some View {
+        TabView {
+            ForEach(movies.items.prefix(5)) { item in
+                NavigationLink { TitleLookup(title: item.title) } label: {
+                    ZStack(alignment: .bottomLeading) {
+                        GeometryReader { box in
+                            DoubanBackdrop(url: item.cover).frame(width: box.size.width, height: box.size.height).clipped()
+                        }
+                        LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("今日精选", systemImage: "sparkles").font(.caption.bold())
+                            Text(item.title).font(.title.bold()).lineLimit(2)
+                            Label("查看影片", systemImage: "play.fill").font(.caption.bold())
+                                .padding(10).background(.red, in: Capsule())
+                        }.padding(.horizontal, 18).padding(.bottom, 36)
+                    }
+                }.buttonStyle(.plain)
+            }
+        }.tabViewStyle(.page).frame(height: 298).clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    @ViewBuilder private var resumeShelf: some View {
+        let records = history.records.filter { record in
+            if case .vod = record.target { return record.resumePosition > 0 }
+            return false
+        }
+        if !records.isEmpty {
+            Text("继续观看").font(.title3.bold())
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(records.prefix(12)) { record in
+                        if case .vod(let item, let source, let episode) = record.target {
+                            NavigationLink {
+                                MediaDetailView(provider: StandardCMSProvider(id: item.sourceID, source: source),
+                                                item: item, resumeRecord: record)
+                            } label: {
+                                VStack {
+                                    CinemaPoster(title: item.title, url: item.posterURL, rating: item.rating, subtitle: episode.name)
+                                    ProgressView(value: min(1, record.position / max(1, record.duration)))
+                                }.frame(width: 116)
+                            }.buttonStyle(.plain)
+                        }
+                    }
                 }
             }
         }
-        .task(id: "\(category.rawValue)|\(selectedTag)|\(refresh)") { await hot.load(category, tag: selectedTag) }
     }
 
-    private var history: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("搜索历史").font(.headline)
-                Spacer()
-                if !searches.isEmpty {
-                    Button("清空", action: onClear).font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            if searches.isEmpty {
-                Text("还没有搜索记录").font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                SearchTagLayout(spacing: 8) {
-                    ForEach(searches, id: \.self) { value in
-                        Button { onSearch(value) } label: {
-                            Text(value).font(.subheadline).lineLimit(1)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("删除", role: .destructive) { onRemove(value) }
-                        }
-                        .accessibilityHint("搜索此关键词，长按可删除")
-                    }
-                }
-            }
-            if !hasSources {
-                Text("先在订阅页添加点播源，再搜索影片。").font(.footnote).foregroundStyle(.secondary)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+    private func poster(_ item: DoubanHotItem) -> some View {
+        NavigationLink { TitleLookup(title: item.title) } label: {
+            CinemaPoster(title: item.title, url: item.cover, rating: item.rating, douban: true)
+        }.buttonStyle(.plain)
     }
 
-    private var popular: some View {
+    private func shelf(_ title: String, _ model: DoubanHotModel, _ kind: DoubanHotCategory, _ value: String = "热门") -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("豆瓣热门").font(.headline)
-                Spacer()
-                Button { hot.invalidate(category, tag: selectedTag); refresh += 1 } label: { Image(systemName: "arrow.clockwise") }
-                    .foregroundStyle(.secondary).disabled(hot.isLoading)
-                    .accessibilityLabel("刷新豆瓣热门")
-            }
-            Picker("热门类型", selection: $category) {
-                ForEach(DoubanHotCategory.allCases) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented)
+            Text(title).font(.title3.bold())
+            status(model, kind, value)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(category.tags, id: \.self) { tag in
-                        Button {
-                            if category == .movie { movieTag = tag } else { tvTag = tag }
-                        } label: {
-                            Text(tag).font(.subheadline).padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(selectedTag == tag ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemFill), in: Capsule())
-                                .foregroundStyle(selectedTag == tag ? Color.accentColor : Color.primary)
-                        }.buttonStyle(.plain)
-                            .accessibilityAddTraits(selectedTag == tag ? .isSelected : [])
-                    }
+                LazyHStack(spacing: 12) {
+                    ForEach(model.items) { poster($0).frame(width: 116) }
                 }
             }
-            if selectedTag == "可播放" {
-                Text("豆瓣的可播放标记不代表当前订阅源一定提供该影片。").font(.caption).foregroundStyle(.secondary)
-            }
-            if hot.isLoading && hot.items.isEmpty {
-                ProgressView("加载热门…").frame(maxWidth: .infinity).padding(.vertical, 32)
-            }
-            if let error = hot.errorMessage {
-                HStack {
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
-                    Button("重试") { hot.invalidate(category, tag: selectedTag); refresh += 1 }.font(.footnote)
-                }
-            } else if !hot.isLoading && hot.items.isEmpty {
-                Text("暂无热门影片").font(.subheadline).foregroundStyle(.secondary)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 170), spacing: 12)], alignment: .leading, spacing: 14) {
-                ForEach(hot.items) { item in
-                    Button { onSearch(item.title) } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            DoubanPosterView(url: item.cover)
-                                .overlay(alignment: .topTrailing) {
-                                    if let rating = item.rating { MediaRatingBadge(rating: rating).padding(5) }
-                                }
-                            Text(item.title).font(.subheadline).lineLimit(2, reservesSpace: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }.buttonStyle(.plain)
-                        .accessibilityHint("在已订阅资源中搜索")
-                        .contextMenu {
-                            if let url = item.url, url.host == "movie.douban.com" { Link("在豆瓣查看", destination: url) }
-                        }
-                }
-            }
-            Link("数据来自豆瓣 · 点击影片搜索订阅源", destination: URL(string: "https://movie.douban.com/")!)
-                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func status(_ model: DoubanHotModel, _ kind: DoubanHotCategory, _ value: String) -> some View {
+        if model.isLoading && model.items.isEmpty { ProgressView() }
+        else if model.errorMessage != nil {
+            Button("榜单暂不可用，点击重试") { Task { model.invalidate(kind, tag: value); await model.load(kind, tag: value) } }
+        }
+    }
+}
+
+private struct DoubanBackdrop: View {
+    let url: URL?
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            else { Color.indigo.opacity(0.3) }
+        }.task(id: url) {
+            if let url { image = try? await DoubanPosterLoader.shared.image(for: url) }
         }
     }
 }

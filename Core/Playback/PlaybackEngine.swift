@@ -27,6 +27,7 @@ struct NativePlayerView: View {
     var isLive = false
     var onCheckpoint: (() -> Void)? = nil
     var onReload: (() async throws -> PlaybackResource)? = nil
+    var onFailure: (() -> Void)? = nil
     @Environment(\.playerLocked) private var isLocked
     @Environment(\.playerReloadRevision) private var reloadRevision
     @State private var reloadedResource: PlaybackResource?
@@ -142,9 +143,19 @@ struct NativePlayerView: View {
                                    buffer: preferredBufferDuration, volume: volume,
                                    onProgress: onProgress, onEnded: onEnded, engine: engine, paused: requestedPaused)
         }
+        .task(id: "\(retryGeneration)|\(scenePhase)") {
+            guard scenePhase == .active, onFailure != nil else { return }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard !controller.ready, !controller.isPaused, controller.errorMessage == nil, !reloading else { return }
+            onFailure?()
+        }
+        .onChange(of: controller.errorMessage) { _, error in
+            if error != nil && !controller.needsRecovery && !reloading && scenePhase == .active { onFailure?() }
+        }
         .onChange(of: reloadRevision) { _, _ in reload() }
         .onChange(of: controller.isPaused) { _, paused in if paused { onCheckpoint?() } }
         .onChange(of: controller.needsRecovery) { _, needed in
+            if needed && recoveryAttempts >= 2 { onFailure?() }
             if needed, recoveryAttempts < 2 {
                 recoveryAttempts += 1
                 reload(automatic: true)

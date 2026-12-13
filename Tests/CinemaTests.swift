@@ -1,0 +1,86 @@
+import XCTest
+@testable import HuTV
+
+private actor SearchCounter {
+    private var count = 0
+    func increment() { count += 1 }
+    func total() -> Int { count }
+}
+
+private struct CinemaProvider: ContentProvider {
+    let id: String
+    let counter: SearchCounter
+    let source = TVBoxSite(key: "cms", name: "测试", api: "https://example.org/api.php/provide/vod/")
+    func categories() async throws -> [MediaCategory] { [] }
+    func items(categoryID: String?, page: Int) async throws -> [MediaItem] { [] }
+    func search(keyword: String) async throws -> [MediaItem] {
+        await counter.increment()
+        if keyword == "无结果" { return [] }
+        return [MediaItem(id: id, sourceID: id, title: keyword, posterURL: nil, detailID: "1")]
+    }
+    func detail(id: String) async throws -> MediaDetail { throw URLError(.badServerResponse) }
+}
+
+final class CinemaTests: XCTestCase {
+    @MainActor func testAutomaticSearchBudgetAndCache() async {
+        CinemaSearch.clearCache()
+        let counter = SearchCounter()
+        let sources = (0..<15).map { SearchSource(provider: CinemaProvider(id: String($0), counter: counter), title: "源") }
+        let model = CinemaSearch()
+        await model.start("影片", sources: sources)
+        XCTAssertEqual(model.matches.count, 3)
+        XCTAssertEqual(model.remaining.count, 12)
+        await model.start("影片", sources: sources)
+        let cached = await counter.total()
+        XCTAssertEqual(cached, 3)
+        await model.start("无结果", sources: sources)
+        XCTAssertEqual(model.remaining.count, 7)
+        await model.more()
+        XCTAssertEqual(model.remaining.count, 2)
+        let total = await counter.total()
+        XCTAssertEqual(total, 16)
+        CinemaSearch.clearCache()
+    }
+
+    func testTitleGroupingSeparatesYearsAndTypes() throws {
+        let source = SearchSource(provider: CinemaProvider(id: "a", counter: SearchCounter()), title: "源")
+        func result(_ name: String, _ year: String, _ category: String) -> CinemaMatch {
+            CinemaMatch(source: source, item: MediaItem(id: UUID().uuidString, sourceID: "a", title: name,
+                                                       posterURL: nil, detailID: "1", year: year, category: category))
+        }
+        let matches = [result("Ａ B", "2023", "喜剧片"), result("ab", "2023", "电影"),
+                       result("ab", "2024", "电影"), result("ab", "2023", "国产剧")]
+        XCTAssertEqual(CinemaMatch.unique(matches).count, 3)
+        let data = Data(#"{"id":"1","sourceID":"a","title":"旧记录","detailID":"1"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(MediaItem.self, from: data).year)
+    }
+
+    func testSeasonsAndEpisodeIdentity() {
+        func episode(_ name: String) -> MediaEpisode { MediaEpisode(id: name, name: name, url: "", line: "线路2") }
+        XCTAssertEqual(episode("第 01 集").episodeKey, episode("1话").episodeKey)
+        XCTAssertNotEqual(episode("第2集").episodeKey, episode("第12集").episodeKey)
+        XCTAssertEqual(episode("S02E01").seasonLabel, "第2季")
+        XCTAssertEqual(episode("第二季 第3集").seasonLabel, "第二季")
+        XCTAssertEqual(episode("第42集").seasonLabel, "其他")
+        XCTAssertNotEqual(episode("S02E01").episodeKey, episode("S01E01").episodeKey)
+    }
+
+    func testMergedStationKeepsDifferentStreamHeaders() {
+        let source = TVBoxLive(name: "测试", url: "https://example.org/playlist")
+        func channel(_ name: String, _ referer: String) -> LiveChannel {
+            let stream = LiveStream(url: URL(string: "https://example.org/live.m3u8")!, name: nil, headers: ["Referer": referer])
+            return LiveChannel(id: name, name: name, group: "新闻", streams: [stream], logoURL: nil)
+        }
+        let stations = GuideStation.merge([(source, [channel("TV 1", "A")]), (source, [channel("tv1", "A"), channel("TV1", "B")])])
+        XCTAssertEqual(stations.count, 1)
+        XCTAssertEqual(stations.first?.channel.streams.count, 2)
+    }
+
+    @MainActor func testPublicDirectoryUsesExplicitEndpoints() async {
+        let url = "https://iptv-org.github.io/iptv/categories/music.m3u"
+        XCTAssertTrue(PublicDirectory.accepts(.init(name: "音乐", url: url), live: true))
+        XCTAssertFalse(PublicDirectory.accepts(.init(name: "音乐", url: url), live: false))
+        XCTAssertFalse(PublicDirectory.accepts(.init(name: "音乐", url: url + "?extra=1"), live: true))
+        XCTAssertFalse(PublicDirectory.accepts(.init(name: "恶意", url: "https://example.org/live"), live: true))
+    }
+}

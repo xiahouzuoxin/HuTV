@@ -4,6 +4,12 @@ struct LivePlayerView: View {
     @Environment(HistoryStore.self) private var history
     let channel: LiveChannel
     let source: TVBoxLive
+    var fullscreen: Binding<Bool>? = nil
+    var onClose: (() -> Void)? = nil
+    var previous: (() -> Void)? = nil
+    var next: (() -> Void)? = nil
+    @State private var automatic = true
+    @State private var retries = 0
     @State private var selectedLine = 0
     @State private var activeChannel: LiveChannel?
     @State private var activeSource: TVBoxLive?
@@ -21,7 +27,7 @@ struct LivePlayerView: View {
         let run = playbackRevision
         let programInfo = programs.first.map { "\($0.start)–\($0.end)  \($0.title)" }
         PlayerPage(title: channel.name, subtitle: source.name, programInfo: programInfo,
-                   kind: .live, isChoosingSource: showingSourcePicker, onSwitchSource: { showingSourcePicker = true }) { controls in
+                   kind: .live, isChoosingSource: showingSourcePicker, onSwitchSource: { showingSourcePicker = true }, fullscreen: fullscreen, onClose: onClose) { controls in
 
             if channel.streams.indices.contains(selectedLine) {
                 NativePlayerView(resource: PlaybackResource(url: channel.streams[selectedLine].url,
@@ -30,12 +36,23 @@ struct LivePlayerView: View {
                         history.record(.live(channel: channel, source: source), position: 0, duration: 0)
                         recorded = true
                     }
-                }, isLive: true, onReload: {
+                }, onPrevious: previous, onNext: next, canPrevious: previous != nil, canNext: next != nil,
+                   isLive: true, onReload: {
+                    if fullscreen != nil {
+                        let stream = channel.streams[selectedLine]
+                        return PlaybackResource(url: stream.url, headers: stream.headers)
+                    }
                     let channels = try await LivePlaylistLoader().load(from: source)
                     guard let fresh = channels.first(where: { $0.id == channel.id || ($0.name == channel.name && $0.group == channel.group) }),
                           !fresh.streams.isEmpty else { throw LivePlaylistError.emptyPlaylist }
                     let stream = fresh.streams[min(selectedLine, fresh.streams.count - 1)]
                     return PlaybackResource(url: stream.url, headers: stream.headers)
+                }, onFailure: {
+                    guard automatic, !showingSourcePicker, run == playbackRevision,
+                          retries < min(3, channel.streams.count - 1) else { return }
+                    retries += 1
+                    selectedLine = (selectedLine + 1) % channel.streams.count
+                    playbackRevision = UUID()
                 })
                 .id(run)
             } else {
@@ -52,8 +69,10 @@ struct LivePlayerView: View {
             }
         }
         .sheet(isPresented: $showingSourcePicker) {
-            LiveSourcePicker(channel: channel, source: source, selectedLine: selectedLine) { selection in
+            LiveSourcePicker(automatic: $automatic, channel: channel, source: source, selectedLine: selectedLine) { selection in
                 guard selection.channel.streams.indices.contains(selection.line) else { return }
+                automatic = false
+                retries = 0
                 activeChannel = selection.channel
                 activeSource = selection.source
                 selectedLine = selection.line

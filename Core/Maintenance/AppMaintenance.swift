@@ -5,7 +5,7 @@ enum AppMaintenance {
     static let preferenceKeys = [
         "playback.engine", "playback.autoAdvance", "playback.forwardBufferSeconds",
         "playback.volume", "playback.rate", "playback.scaling",
-        "subscriptions.autoRefresh", "subscriptions.refreshHours", "search.concurrency"
+        "subscriptions.autoRefresh", "subscriptions.refreshHours", "search.concurrency", "directory.enabled", "directory.checked", "directory.snapshot"
     ]
     static func resetPreferences(defaults: UserDefaults = .standard) {
         for key in preferenceKeys { defaults.removeObject(forKey: key) }
