@@ -1,8 +1,10 @@
 # HuTV
 
-**[打开 Web TV](https://hutv-web.monkeyzx.workers.dev/)** · [下载 iOS 版本](https://github.com/xiahouzuoxin/HuTV/releases) · [Web 部署说明](web/README.md)
+**[打开 Web TV](https://hutv-web.monkeyzx.workers.dev/)** · [下载 iOS 版本](https://github.com/xiahouzuoxin/HuTV/releases/latest) · [v1.1.0 更新说明](Docs/Release/v1.1.0.md) · [Web 部署说明](web/README.md)
 
 HuTV 是一个面向浏览器、iPhone 和 iPad 的点播与直播播放器。打开片库就能浏览电影、搜索剧集，也可以直接进入直播选台。无需登录，首次使用已配好默认片源。
+
+[iOS 操作指南](Docs/Features.md) · [批量导入订阅](Docs/BatchSubscriptions.md) · [安装与续期](Docs/SigningRefresh.md)
 
 ## 从片库开始
 

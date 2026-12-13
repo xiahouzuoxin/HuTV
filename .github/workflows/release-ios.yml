@@ -1,0 +1,86 @@
+name: Release iOS
+on:
+  push:
+    branches: [main]
+    paths: [Docs/Release/current.txt]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-ios
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and validate unsigned iOS device archive
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          command -v xcodegen || brew install xcodegen
+          cp App/Info.plist "$RUNNER_TEMP/expected.plist"
+          ./scripts/package-ipa.sh
+          python3 - <<'PY'
+          import os, pathlib, plistlib, zipfile
+          version = pathlib.Path("Docs/Release/current.txt").read_text().strip()
+          expected = plistlib.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "expected.plist").read_bytes())
+          with zipfile.ZipFile("output/HuTV.ipa") as archive:
+              info = plistlib.loads(archive.read("Payload/HuTV.app/Info.plist"))
+              assert info["CFBundleIdentifier"] == "com.zuoxin.HuTV"
+              assert info["CFBundleShortVersionString"] == version == expected["CFBundleShortVersionString"]
+              assert info["CFBundleVersion"] == expected["CFBundleVersion"]
+              for name in ["PrivacyInfo.xcprivacy", "PrivacyPolicy.txt", "MobileVLCKit-LGPL.txt"]:
+                  assert archive.getinfo("Payload/HuTV.app/" + name).file_size > 0
+              print("Verified", version, "build", info["CFBundleVersion"])
+          PY
+          cd output
+          shasum -a 256 -c HuTV.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-device
+          path: |
+            output/HuTV.ipa
+            output/HuTV.ipa.sha256
+          if-no-files-found: error
+          retention-days: 3
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-device
+          path: output
+      - name: Verify uploaded assets before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cat Docs/Release/current.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          notes="Docs/Release/$tag.md"
+          test -s "$notes"
+          (cd output && sha256sum -c HuTV.ipa.sha256)
+          if gh release view "$tag" --json isDraft,targetCommitish > "$RUNNER_TEMP/release.json"; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' "$RUNNER_TEMP/release.json"
+            gh release upload "$tag" output/HuTV.ipa output/HuTV.ipa.sha256 --clobber
+          else
+            tags=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag")
+            test -z "$tags"
+            gh release create "$tag" output/HuTV.ipa output/HuTV.ipa.sha256 \
+              --target "$GITHUB_SHA" --title "HuTV $version" --notes-file "$notes" --draft
+          fi
+          gh release download "$tag" --dir "$RUNNER_TEMP/check" --pattern 'HuTV.ipa*'
+          cmp output/HuTV.ipa.sha256 "$RUNNER_TEMP/check/HuTV.ipa.sha256"
+          (cd "$RUNNER_TEMP/check" && sha256sum -c HuTV.ipa.sha256)
+          gh release edit "$tag" --draft=false --latest --notes-file "$notes"
