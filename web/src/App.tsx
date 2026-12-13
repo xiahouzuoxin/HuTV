@@ -59,12 +59,11 @@ import { Card } from './components/Card';
 import { Player } from './components/Player';
 import { SourceEditor } from './components/SourceEditor';
 
-type View = 'library' | 'search' | 'live' | 'history' | 'sources' | 'settings';
+type View = 'library' | 'search' | 'live' | 'history' | 'settings';
 const nav: { id: View; label: string; icon: typeof Compass }[] = [
   { id: 'library', label: '发现片库', icon: Compass },
   { id: 'live', label: '在线直播', icon: Radio },
   { id: 'history', label: '观看历史', icon: History },
-  { id: 'sources', label: '我的订阅', icon: Layers },
 ];
 interface Detail {
   movie: Movie;
@@ -143,6 +142,9 @@ export default function App() {
     [sourceKind, setSourceKind] = useState<'cms' | 'live'>('cms'),
     [dragged, setDragged] = useState<string | null>(null),
     [mobileNav, setMobileNav] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const advancedRef = useRef<HTMLElement>(null);
+  const [browseLive, setBrowseLive] = useState(false);
   const [liveSource, setLiveSource] = useState('live-0');
   const directory = useDirectory(hydrated, library.settings.publicDirectory !== false);
   const combined = useMemo(
@@ -161,6 +163,7 @@ export default function App() {
   );
   const [scope, setScope] = useState<'auto' | 'all' | 'refresh'>('auto');
   const [more, setMore] = useState(false);
+  const failedDetails = useRef(new Set<string>());
   const [manual, setManual] = useState(false);
   const tried = useRef(new Set<string>());
   const [showRecent, setShowRecent] = useState(false);
@@ -222,6 +225,7 @@ export default function App() {
     detailController.current?.abort();
     setPending(null);
     setEditions([]);
+    failedDetails.current.clear();
     setManual(false);
     tried.current = new Set();
     setDetail(null);
@@ -246,6 +250,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', exit);
   }, [!!detail, !!pending]);
   const navigate = (v: View) => {
+    setAdvanced(false);
+    setBrowseLive(false);
     closeDetail();
     if (v === 'library') {
       setSelectedSource('douban');
@@ -258,6 +264,12 @@ export default function App() {
       setSearching(false);
     }
     window.scrollTo({ top: 0 });
+  };
+  const openAdvanced = (kind: 'cms' | 'live') => {
+    navigate('settings');
+    setSourceKind(kind);
+    setAdvanced(true);
+    requestAnimationFrame(() => advancedRef.current?.scrollIntoView({ block: 'start' }));
   };
   const notify = (s: string) => setToast(s);
   useEffect(() => {
@@ -355,8 +367,10 @@ export default function App() {
     s: Source,
     entry?: HistoryEntry,
     switching = false,
-    fromShelf = false
+    fromShelf = false,
+    retrying = false
   ) => {
+    if (!retrying) failedDetails.current.clear();
     setManual(switching);
     tried.current = new Set();
     const previous =
@@ -364,6 +378,7 @@ export default function App() {
         ? detail?.episode
         : undefined;
     const position = switching ? videoTime() : 0;
+    const wasManual = manual;
     if (!fromShelf && !detail && !pending) scroll.current = window.scrollY;
 
     setPending(null);
@@ -380,7 +395,7 @@ export default function App() {
       const response = await cms(s, 'detail', { ids: movie.id }, c.signal);
       if (c.signal.aborted) return;
       const fresh = response.items[0];
-      if (!fresh) throw Error('源未返回影片详情');
+      if (!fresh || (switching && !fresh.episodes.length)) throw Error('暂时无法获取影片详情');
       const ep = previous
         ? matchEpisode(fresh.episodes, previous, detail?.movie.episodes.length === 1)
         : entry
@@ -406,9 +421,10 @@ export default function App() {
     } catch (e) {
       if (!c.signal.aborted) {
         if (switching && detail) {
+          setManual(wasManual);
           setDetail({ ...detail, start: position });
           setLine(line);
-          notify('切换失败，已返回原订阅');
+          notify('切换失败，已恢复原线路');
         } else setDetailError(message(e));
       }
     } finally {
@@ -463,9 +479,9 @@ export default function App() {
     if (!c.signal.aborted && !matches.length)
       setDetailError(
         !enabledCMS.length
-          ? '尚未启用点播源'
+          ? '点播已关闭，可在偏好设置中启用'
           : failed === used
-          ? '暂时无法连接片源'
+          ? '暂时无法获取影片'
           : '没有找到同名影片，可搜索其他译名或版本'
       );
   };
@@ -594,6 +610,10 @@ export default function App() {
     () => detail?.movie.episodes.filter((e) => e.line === line) ?? [],
     [detail?.movie, line]
   );
+  const lines = useMemo(
+    () => [...new Set(detail?.movie.episodes.map((e) => e.line))],
+    [detail?.movie]
+  );
   const titles = useMemo(() => groupTitles(results), [results]);
   const versions =
     view === 'search' && detail
@@ -601,6 +621,32 @@ export default function App() {
           group.some((x) => x.movie.id === detail.movie.id && x.source.id === detail.source.id)
         ) ?? editions
       : editions;
+  // Alternate results can arrive after the first provider has returned an empty detail.
+  useEffect(() => {
+    if (
+      !detail ||
+      detail.live ||
+      manual ||
+      detailLoading ||
+      library.settings.failover === false ||
+      (!detailError && detail.movie.episodes.length)
+    )
+      return;
+    const attempted = failedDetails.current;
+    attempted.add(recordKey(detail.source, detail.movie));
+    if (attempted.size >= 3) return;
+    const alternative = versions.find(
+      ({ movie, source }) =>
+        !attempted.has(recordKey(source, movie)) &&
+        titleKey(movie.title) === titleKey(detail.movie.title) &&
+        movie.year === detail.movie.year &&
+        (!mediaKind(movie) ||
+          !mediaKind(detail.movie) ||
+          mediaKind(movie) === mediaKind(detail.movie))
+    );
+    if (alternative)
+      void openMovie(alternative.movie, alternative.source, undefined, false, false, true);
+  }, [detail, manual, detailLoading, detailError, versions, library.settings.failover]);
   const fallback = async (position: number) => {
     if (!detail?.episode || manual || library.settings.failover === false) return;
     const seen = tried.current;
@@ -614,7 +660,7 @@ export default function App() {
       if (signal?.aborted || tried.current !== seen || !seen.has(current.url)) return;
       setDetail((old) => (old === detail ? { movie, source, episode, start } : old));
       setLine(episode.line);
-      notify('已自动切换至 ' + source.name + ' · ' + episode.line);
+      notify('已自动切换播放线路');
     }
     const alt = matchEpisode(
       detail.movie.episodes.filter((e) => !seen.has(e.url)),
@@ -704,7 +750,6 @@ export default function App() {
             >
               <Icon size={19} />
               <span>{label}</span>
-              {id === 'sources' && <small>{library.sources.length}</small>}
             </button>
           ))}
         </nav>
@@ -745,7 +790,12 @@ export default function App() {
                 {label}
               </button>
             ))}
-            <button onClick={() => navigate('settings')}>偏好设置</button>
+            <button
+              className={view === 'settings' ? 'active' : ''}
+              onClick={() => navigate('settings')}
+            >
+              偏好设置
+            </button>
           </nav>
           <form
             className="global-search"
@@ -826,10 +876,8 @@ export default function App() {
               onProgress={(position, duration) => {
                 if (detail) recordProgress(detail, position, duration);
               }}
-              manage={() => {
-                setSourceKind('live');
-                navigate('sources');
-              }}
+              browseSingle={browseLive}
+              manage={() => openAdvanced('live')}
             />
           ) : pending ? (
             <section className="match-panel">
@@ -844,10 +892,10 @@ export default function App() {
                   <button
                     className="button primary"
                     onClick={() =>
-                      enabledCMS.length ? search(pending.title, true) : navigate('sources')
+                      enabledCMS.length ? search(pending.title, true) : openAdvanced('cms')
                     }
                   >
-                    {enabledCMS.length ? '搜索更多版本' : '管理片源'}
+                    {enabledCMS.length ? '搜索更多版本' : '打开偏好设置'}
                   </button>
                 </>
               ) : (
@@ -906,38 +954,93 @@ export default function App() {
                   }}
                 />
               )}
-              {!detail.live && versions.length > 0 && (
-                <div className="tabs editions" aria-label="播放版本">
-                  <span>{versions.length > 1 ? '切换订阅' : '当前订阅'}</span>
-                  {library.settings.failover !== false && (
-                    <button
-                      className={manual ? '' : 'active'}
-                      aria-pressed={!manual}
-                      onClick={() => {
-                        setManual(false);
-                        tried.current = new Set();
-                      }}
-                    >
-                      自动换线
-                    </button>
+              {!detail.live && (versions.length > 1 || lines.length > 1) && (
+                <details className="playback-options">
+                  <summary>
+                    播放选项{' '}
+                    <small>
+                      {manual
+                        ? '手动选线'
+                        : library.settings.failover !== false
+                        ? '自动换线'
+                        : '切换线路'}
+                    </small>
+                    <ChevronDown size={15} />
+                  </summary>
+                  {(versions.length > 1 ||
+                    (versions.length > 0 && library.settings.failover !== false)) && (
+                    <div className="tabs editions" aria-label="播放版本">
+                      <span>播放源</span>
+                      {library.settings.failover !== false && (
+                        <button
+                          className={manual ? '' : 'active'}
+                          aria-pressed={!manual}
+                          onClick={() => {
+                            setManual(false);
+                            tried.current = new Set();
+                          }}
+                        >
+                          自动换线
+                        </button>
+                      )}
+                      {versions.map(({ source, movie }) => (
+                        <button
+                          key={source.id + '|' + movie.id}
+                          aria-pressed={
+                            detail.source.id === source.id && detail.movie.id === movie.id
+                          }
+                          className={
+                            detail.source.id === source.id && detail.movie.id === movie.id
+                              ? 'active'
+                              : ''
+                          }
+                          onClick={() => {
+                            if (detail.source.id !== source.id || detail.movie.id !== movie.id)
+                              void openMovie(movie, source, undefined, true);
+                            else {
+                              setManual(true);
+                              tried.current = new Set();
+                            }
+                          }}
+                        >
+                          {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
+                        </button>
+                      ))}
+                    </div>
                   )}
-                  {versions.map(({ source, movie }) => (
-                    <button
-                      key={source.id + '|' + movie.id}
-                      className={
-                        detail.source.id === source.id && detail.movie.id === movie.id
-                          ? 'active'
-                          : ''
-                      }
-                      onClick={() => {
-                        if (detail.source.id !== source.id || detail.movie.id !== movie.id)
-                          void openMovie(movie, source, undefined, true);
-                      }}
-                    >
-                      {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
-                    </button>
-                  ))}
-                </div>
+
+                  {lines.length > 1 && (
+                    <div className="tabs editions stream-lines" aria-label="播放线路">
+                      <span>线路</span>
+                      {lines.map((l) => (
+                        <button
+                          key={l}
+                          className={line === l ? 'active' : ''}
+                          onClick={() => {
+                            setManual(true);
+                            tried.current = new Set();
+                            if (!detail.episode) {
+                              setLine(l);
+                              return;
+                            }
+                            const next = matchEpisode(
+                              detail.movie.episodes.filter((e) => e.line === l),
+                              detail.episode,
+                              false
+                            );
+                            if (next) chooseEpisode(next, videoTime());
+                            else {
+                              setLine(l);
+                              notify('这条线路没有当前集，请重新选集');
+                            }
+                          }}
+                        >
+                          {l}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </details>
               )}
               {detailLoading ? (
                 <div className="loading-state">
@@ -994,9 +1097,7 @@ export default function App() {
                             {detail.movie.actors}
                           </p>
                         )}
-                        <p className="summary">
-                          {detail.movie.summary || '此订阅源未提供内容介绍。'}
-                        </p>
+                        <p className="summary">{detail.movie.summary || '暂无剧情简介。'}</p>
                         {!detail.episode && detail.movie.episodes[0] && (
                           <button
                             className="button primary"
@@ -1027,57 +1128,31 @@ export default function App() {
                         )}
                       </div>
                     </section>
-                    {!detail.live && detail.movie.episodes.length !== 1 && (
-                      <section className="episode-section">
-                        <div className="section-title">
-                          <h2>
-                            选集播放 <small>{lineEpisodes.length} 集</small>
-                          </h2>
-                          <span className="muted">点击集数即可播放</span>
-                        </div>
-                        <div className="tabs">
-                          {[...new Set(detail.movie.episodes.map((e) => e.line))].map((l) => (
-                            <button
-                              key={l}
-                              className={line === l ? 'active' : ''}
-                              onClick={() => {
-                                setManual(true);
-                                tried.current = new Set();
-                                if (!detail.episode) {
-                                  setLine(l);
-                                  return;
-                                }
-                                const next = matchEpisode(
-                                  detail.movie.episodes.filter((e) => e.line === l),
-                                  detail.episode,
-                                  false
-                                );
-                                if (next) chooseEpisode(next, videoTime());
-                                else {
-                                  setLine(l);
-                                  notify('这条线路没有当前集，请重新选集');
-                                }
-                              }}
-                            >
-                              {l}
-                            </button>
-                          ))}
-                        </div>
-                        {!detail.movie.episodes.length ? (
-                          <Empty
-                            title="没有可直接播放的地址"
-                            description="此资源可能需要额外解析，请尝试其他订阅源。"
-                          />
-                        ) : (
-                          <Episodes
-                            key={line}
-                            episodes={lineEpisodes}
-                            active={detail.episode}
-                            choose={chooseEpisode}
-                          />
-                        )}
-                      </section>
-                    )}
+                    {!detail.live &&
+                      (lineEpisodes.length !== 1 ||
+                        new Set(detail.movie.episodes.map((e) => e.name)).size > 1) && (
+                        <section className="episode-section">
+                          <div className="section-title">
+                            <h2>
+                              选集播放 <small>{lineEpisodes.length} 集</small>
+                            </h2>
+                            <span className="muted">点击集数即可播放</span>
+                          </div>
+                          {!detail.movie.episodes.length ? (
+                            <Empty
+                              title="没有可直接播放的地址"
+                              description="请尝试其他播放版本。"
+                            />
+                          ) : (
+                            <Episodes
+                              key={line}
+                              episodes={lineEpisodes}
+                              active={detail.episode}
+                              choose={chooseEpisode}
+                            />
+                          )}
+                        </section>
+                      )}
                   </div>
                 </>
               )}
@@ -1287,7 +1362,7 @@ export default function App() {
                     }}
                   >
                     <RefreshCw size={15} />
-                    {more ? '搜索全部片源' : '重新搜索'}
+                    {more ? '查看更多结果' : '重新搜索'}
                   </button>
                 )
               )}
@@ -1310,13 +1385,19 @@ export default function App() {
                 <Empty
                   title={
                     results.length && results.every((r) => r.status === 'error')
-                      ? '暂时无法连接片源'
+                      ? '暂时无法获取影片'
                       : '没有找到匹配影片'
                   }
                   description={
-                    results.length ? '试试其他片名或稍后重试。' : '请先在我的订阅中启用点播源。'
+                    results.length ? '试试其他片名或稍后重试。' : '点播已关闭，可在偏好设置中启用。'
                   }
-                />
+                >
+                  {!results.length && (
+                    <button className="button" onClick={() => openAdvanced('cms')}>
+                      打开偏好设置
+                    </button>
+                  )}
+                </Empty>
               )}
             </>
           ) : view === 'history' ? (
@@ -1357,8 +1438,15 @@ export default function App() {
                       movie={h.movie}
                       foot={
                         h.live
-                          ? '直播 · ' + h.source.name
-                          : `${time(h.position)} / ${time(h.duration)} · ${h.source.name}`
+                          ? '直播 · ' + (h.movie.category || '频道')
+                          : [
+                              h.movie.episodes.length > 1
+                                ? h.movie.episodes.find((e) => e.id === h.episodeId)?.name
+                                : '',
+                              time(h.position) + ' / ' + time(h.duration),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
                       }
                       onClick={() =>
                         h.live
@@ -1385,163 +1473,14 @@ export default function App() {
                 </div>
               )}
             </>
-          ) : view === 'sources' ? (
-            <>
-              {sectionHeading(
-                'CONNECTED TO WHAT YOU LOVE',
-                '我的订阅',
-                '把喜欢的内容，放在同一个地方。',
-                <button className="button primary" onClick={() => setEditor(null)}>
-                  <Plus size={17} />
-                  添加订阅
-                </button>
-              )}
-              <DirectoryPanel
-                directory={directory}
-                settings={library.settings}
-                sources={combined.slice(library.sources.length)}
-                update={(patch) =>
-                  setLibrary((old) => ({ ...old, settings: { ...old.settings, ...patch } }))
-                }
-              />
-              <div className="section-title">
-                <div className="segmented">
-                  <button
-                    className={sourceKind === 'cms' ? 'active' : ''}
-                    onClick={() => setSourceKind('cms')}
-                  >
-                    点播订阅{' '}
-                    <small>{library.sources.filter((s) => s.kind !== 'live').length}</small>
-                  </button>
-                  <button
-                    className={sourceKind === 'live' ? 'active' : ''}
-                    onClick={() => setSourceKind('live')}
-                  >
-                    直播订阅{' '}
-                    <small>{library.sources.filter((s) => s.kind === 'live').length}</small>
-                  </button>
-                </div>
-                <span className="muted desktop-only">拖动卡片调整顺序</span>
-              </div>
-              <div className="source-grid">
-                {library.sources
-                  .filter((s) => (sourceKind === 'live' ? s.kind === 'live' : s.kind !== 'live'))
-                  .map((s, i, group) => (
-                    <article
-                      key={s.id}
-                      className={'source-card ' + (!s.enabled ? 'disabled' : '')}
-                      draggable
-                      onDragStart={() => setDragged(s.id)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => {
-                        if (dragged) reorder(dragged, s.id);
-                        setDragged(null);
-                      }}
-                    >
-                      <div className="source-card-heading">
-                        <span className="source-avatar">
-                          {s.kind === 'live' ? <Radio size={22} /> : <Layers size={22} />}
-                        </span>
-                        <div>
-                          <h3>{s.name}</h3>
-                          <span>{s.kind === 'cms' ? 'CMS JSON · 点播' : 'M3U / TXT · 直播'}</span>
-                        </div>
-                        <label className="switch">
-                          <input
-                            type="checkbox"
-                            aria-label={'启用 ' + s.name}
-                            checked={s.enabled}
-                            onChange={(e) =>
-                              setLibrary((old) => ({
-                                ...old,
-                                sources: old.sources.map((x) =>
-                                  x.id === s.id ? { ...x, enabled: e.target.checked } : x
-                                ),
-                              }))
-                            }
-                          />
-                          <i />
-                        </label>
-                      </div>
-                      <p className="source-address" title={s.url}>
-                        {s.url}
-                      </p>
-                      <div className="source-card-actions">
-                        <button
-                          onClick={() => {
-                            if (s.kind === 'live') {
-                              setLiveSource(s.id);
-                              navigate('live');
-                            } else {
-                              setCategory('');
-                              setPage(1);
-                              navigate('library');
-                              setSelectedSource(s.id);
-                            }
-                          }}
-                          disabled={!s.enabled}
-                        >
-                          浏览内容
-                          <ArrowRight size={14} />
-                        </button>
-                        <span />
-                        <button
-                          className="icon-button"
-                          aria-label={'上移 ' + s.name}
-                          disabled={!i}
-                          onClick={() => reorder(s.id, group[i - 1].id)}
-                        >
-                          <ArrowUp size={15} />
-                        </button>
-                        <button
-                          className="icon-button"
-                          aria-label={'下移 ' + s.name}
-                          disabled={i === group.length - 1}
-                          onClick={() => reorder(s.id, group[i + 1].id)}
-                        >
-                          <ArrowDown size={15} />
-                        </button>
-                        {
-                          <button
-                            className="icon-button"
-                            aria-label={'编辑 ' + s.name}
-                            onClick={() => setEditor(s)}
-                          >
-                            <Pencil size={15} />
-                          </button>
-                        }
-                        <button
-                          className="icon-button"
-                          aria-label={'删除 ' + s.name}
-                          onClick={() => {
-                            if (confirm(`删除“${s.name}”订阅？`))
-                              setLibrary((old) => ({
-                                ...old,
-                                sources: old.sources.filter((x) => x.id !== s.id),
-                              }));
-                          }}
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </article>
-                  ))}
-              </div>
-              <div className="source-footnote">
-                <Globe size={16} />
-                <p>
-                  源的内容与可用性由提供方决定。网页端兼容性取决于源的跨域策略和浏览器解码能力。订阅资源仅供学习研究用途。
-                </p>
-              </div>
-            </>
           ) : (
             <>
-              {sectionHeading('MAKE IT YOURS', '偏好设置', '让每一次观看，都更合你的习惯。')}
+              {sectionHeading('MAKE IT YOURS', '偏好设置', '调整播放体验，管理本地数据。')}
               <div className="settings-grid">
                 <section className="settings-card">
                   <h2>
                     <Play size={18} />
-                    播放与搜索
+                    播放偏好
                   </h2>
                   <label className="setting-row">
                     <span>
@@ -1584,41 +1523,22 @@ export default function App() {
                   </label>
                   <label className="setting-row">
                     <span>
-                      搜索并发数<small>同时请求的点播源数量</small>
+                      自动换线<small>播放失败时尝试其他线路，手动选线优先</small>
                     </span>
-                    <select
-                      value={library.settings.concurrency}
-                      onChange={(e) =>
-                        setLibrary((old) => ({
-                          ...old,
-                          settings: { ...old.settings, concurrency: Number(e.target.value) },
-                        }))
-                      }
-                    >
-                      {[2, 4, 6, 8].map((n) => (
-                        <option key={n}>{n}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="setting-row">
-                    <span>
-                      HLS 前向缓冲目标<small>仅用于 HLS.js，实际缓冲由浏览器决定</small>
+                    <span className="switch">
+                      <input
+                        type="checkbox"
+                        aria-label="自动换线"
+                        checked={library.settings.failover !== false}
+                        onChange={(e) =>
+                          setLibrary((old) => ({
+                            ...old,
+                            settings: { ...old.settings, failover: e.target.checked },
+                          }))
+                        }
+                      />
+                      <i />
                     </span>
-                    <select
-                      value={library.settings.buffer}
-                      onChange={(e) =>
-                        setLibrary((old) => ({
-                          ...old,
-                          settings: { ...old.settings, buffer: Number(e.target.value) },
-                        }))
-                      }
-                    >
-                      {[15, 30, 60].map((n) => (
-                        <option key={n} value={n}>
-                          {n} 秒
-                        </option>
-                      ))}
-                    </select>
                   </label>
                 </section>
                 <section className="settings-card">
@@ -1628,7 +1548,7 @@ export default function App() {
                   </h2>
                   <div className="setting-row">
                     <span>
-                      备份与迁移<small>导出订阅、设置、起播位置和观看历史</small>
+                      备份与迁移<small>导出个人配置和观看记录</small>
                     </span>
                     <button className="button ghost" onClick={exportData}>
                       <Download size={15} />
@@ -1683,31 +1603,6 @@ export default function App() {
                   </div>
                   <div className="setting-row">
                     <span>
-                      恢复默认订阅<small>只添加缺少的源，保留你的现有订阅</small>
-                    </span>
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setLibrary((old) => {
-                          const keys = new Set(old.sources.map(sourceKey));
-                          return {
-                            ...old,
-                            sources: [
-                              ...old.sources,
-                              ...structuredClone(defaults)
-                                .filter((s) => !keys.has(sourceKey(s)))
-                                .map((s) => ({ ...s, id: crypto.randomUUID() })),
-                            ],
-                          };
-                        });
-                        notify('默认订阅已补齐');
-                      }}
-                    >
-                      恢复
-                    </button>
-                  </div>
-                  <div className="setting-row">
-                    <span>
                       重置此浏览器的数据<small>删除所有订阅、历史与个性化设置</small>
                     </span>
                     <button
@@ -1725,6 +1620,250 @@ export default function App() {
                     >
                       重置
                     </button>
+                  </div>
+                </section>
+                <section className="advanced-settings" ref={advancedRef}>
+                  <button
+                    className="advanced-toggle"
+                    aria-expanded={advanced}
+                    aria-controls="advanced-content"
+                    onClick={() => setAdvanced((v) => !v)}
+                  >
+                    <Layers size={19} />
+                    <span>
+                      高级设置<small>管理订阅、搜索和缓冲</small>
+                    </span>
+                    <ChevronDown size={18} />
+                  </button>
+                  <div id="advanced-content" hidden={!advanced}>
+                    {advanced && (
+                      <>
+                        <DirectoryPanel
+                          directory={directory}
+                          settings={library.settings}
+                          sources={combined.slice(library.sources.length)}
+                          update={(patch) =>
+                            setLibrary((old) => ({
+                              ...old,
+                              settings: { ...old.settings, ...patch },
+                            }))
+                          }
+                        />
+                        <div className="advanced-tuning">
+                          <label className="setting-row">
+                            <span>
+                              搜索并发数<small>同时请求的点播源数量</small>
+                            </span>
+                            <select
+                              value={library.settings.concurrency}
+                              onChange={(e) =>
+                                setLibrary((old) => ({
+                                  ...old,
+                                  settings: {
+                                    ...old.settings,
+                                    concurrency: Number(e.target.value),
+                                  },
+                                }))
+                              }
+                            >
+                              {[2, 4, 6, 8].map((n) => (
+                                <option key={n}>{n}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="setting-row">
+                            <span>
+                              HLS 前向缓冲目标<small>仅用于 HLS.js，实际缓冲由浏览器决定</small>
+                            </span>
+                            <select
+                              value={library.settings.buffer}
+                              onChange={(e) =>
+                                setLibrary((old) => ({
+                                  ...old,
+                                  settings: { ...old.settings, buffer: Number(e.target.value) },
+                                }))
+                              }
+                            >
+                              {[15, 30, 60].map((n) => (
+                                <option key={n} value={n}>
+                                  {n} 秒
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <div className="setting-row">
+                            <span>
+                              恢复默认订阅<small>只添加缺少的源，保留你的现有订阅</small>
+                            </span>
+                            <button
+                              className="text-button"
+                              onClick={() => {
+                                setLibrary((old) => {
+                                  const keys = new Set(old.sources.map(sourceKey));
+                                  return {
+                                    ...old,
+                                    sources: [
+                                      ...old.sources,
+                                      ...structuredClone(defaults)
+                                        .filter((s) => !keys.has(sourceKey(s)))
+                                        .map((s) => ({ ...s, id: crypto.randomUUID() })),
+                                    ],
+                                  };
+                                });
+                                notify('默认订阅已补齐');
+                              }}
+                            >
+                              恢复
+                            </button>
+                          </div>
+                        </div>
+                        <div className="section-title management-title">
+                          <h2>订阅管理</h2>
+                          <button className="button primary" onClick={() => setEditor(null)}>
+                            <Plus size={17} />
+                            添加订阅
+                          </button>
+                        </div>
+                        <div className="section-title">
+                          <div className="segmented">
+                            <button
+                              className={sourceKind === 'cms' ? 'active' : ''}
+                              onClick={() => setSourceKind('cms')}
+                            >
+                              点播订阅{' '}
+                              <small>
+                                {library.sources.filter((s) => s.kind !== 'live').length}
+                              </small>
+                            </button>
+                            <button
+                              className={sourceKind === 'live' ? 'active' : ''}
+                              onClick={() => setSourceKind('live')}
+                            >
+                              直播订阅{' '}
+                              <small>
+                                {library.sources.filter((s) => s.kind === 'live').length}
+                              </small>
+                            </button>
+                          </div>
+                          <span className="muted desktop-only">拖动卡片调整顺序</span>
+                        </div>
+                        <div className="source-grid">
+                          {library.sources
+                            .filter((s) =>
+                              sourceKind === 'live' ? s.kind === 'live' : s.kind !== 'live'
+                            )
+                            .map((s, i, group) => (
+                              <article
+                                key={s.id}
+                                className={'source-card ' + (!s.enabled ? 'disabled' : '')}
+                                draggable
+                                onDragStart={() => setDragged(s.id)}
+                                onDragOver={(e) => e.preventDefault()}
+                                onDrop={() => {
+                                  if (dragged) reorder(dragged, s.id);
+                                  setDragged(null);
+                                }}
+                              >
+                                <div className="source-card-heading">
+                                  <span className="source-avatar">
+                                    {s.kind === 'live' ? <Radio size={22} /> : <Layers size={22} />}
+                                  </span>
+                                  <div>
+                                    <h3>{s.name}</h3>
+                                    <span>
+                                      {s.kind === 'cms' ? 'CMS JSON · 点播' : 'M3U / TXT · 直播'}
+                                    </span>
+                                  </div>
+                                  <label className="switch">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={'启用 ' + s.name}
+                                      checked={s.enabled}
+                                      onChange={(e) =>
+                                        setLibrary((old) => ({
+                                          ...old,
+                                          sources: old.sources.map((x) =>
+                                            x.id === s.id ? { ...x, enabled: e.target.checked } : x
+                                          ),
+                                        }))
+                                      }
+                                    />
+                                    <i />
+                                  </label>
+                                </div>
+                                <p className="source-address" title={s.url}>
+                                  {s.url}
+                                </p>
+                                <div className="source-card-actions">
+                                  <button
+                                    onClick={() => {
+                                      if (s.kind === 'live') {
+                                        setLiveSource(s.id);
+                                        navigate('live');
+                                        setBrowseLive(true);
+                                      } else {
+                                        setCategory('');
+                                        setPage(1);
+                                        navigate('library');
+                                        setSelectedSource(s.id);
+                                      }
+                                    }}
+                                    disabled={!s.enabled}
+                                  >
+                                    浏览内容
+                                    <ArrowRight size={14} />
+                                  </button>
+                                  <span />
+                                  <button
+                                    className="icon-button"
+                                    aria-label={'上移 ' + s.name}
+                                    disabled={!i}
+                                    onClick={() => reorder(s.id, group[i - 1].id)}
+                                  >
+                                    <ArrowUp size={15} />
+                                  </button>
+                                  <button
+                                    className="icon-button"
+                                    aria-label={'下移 ' + s.name}
+                                    disabled={i === group.length - 1}
+                                    onClick={() => reorder(s.id, group[i + 1].id)}
+                                  >
+                                    <ArrowDown size={15} />
+                                  </button>
+                                  {
+                                    <button
+                                      className="icon-button"
+                                      aria-label={'编辑 ' + s.name}
+                                      onClick={() => setEditor(s)}
+                                    >
+                                      <Pencil size={15} />
+                                    </button>
+                                  }
+                                  <button
+                                    className="icon-button"
+                                    aria-label={'删除 ' + s.name}
+                                    onClick={() => {
+                                      if (confirm(`删除“${s.name}”订阅？`))
+                                        setLibrary((old) => ({
+                                          ...old,
+                                          sources: old.sources.filter((x) => x.id !== s.id),
+                                        }));
+                                    }}
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </div>
+                              </article>
+                            ))}
+                        </div>
+                        <div className="source-footnote">
+                          <Globe size={16} />
+                          <p>
+                            源的内容与可用性由提供方决定。网页端兼容性取决于源的跨域策略和浏览器解码能力。订阅资源仅供学习研究用途。
+                          </p>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </section>
                 <section className="settings-card about-card">
@@ -1753,7 +1892,7 @@ export default function App() {
             <span>
               HuTV <i>Web</i>
             </span>
-            <p>订阅资源仅供学习研究用途 · 内容由订阅源提供</p>
+            <p>内容由第三方提供 · 仅供学习研究使用</p>
             <span className="footer-dot" />
           </footer>
         </div>
@@ -1761,6 +1900,7 @@ export default function App() {
       {editor !== undefined && (
         <SourceEditor
           source={editor ?? undefined}
+          defaultKind={sourceKind}
           sources={library.sources}
           onClose={() => setEditor(undefined)}
           onSave={async (sources) => {

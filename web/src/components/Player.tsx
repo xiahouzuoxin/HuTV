@@ -432,7 +432,12 @@ export function Player({
           >
             <span>
               {movie.title}
-              <small>{live ? '直播 · ' + episode.line : episode.line + ' · ' + episode.name}</small>
+              <small>
+                {live
+                  ? '直播 · ' + episode.line
+                  : (/^(HLS|MP4|M3U8)$/i.test(episode.line) ? episode.line + ' · ' : '') +
+                    episode.name}
+              </small>
               {fullscreenMode === 'viewport' && (
                 <small>当前浏览器仅支持页面内放大，地址栏由浏览器控制</small>
               )}

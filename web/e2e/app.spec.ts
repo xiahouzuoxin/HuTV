@@ -1,5 +1,13 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { defaults } from '../shared/defaults';
+async function openAdvanced(page: Page) {
+  await expect(page.getByRole('button', { name: '我的订阅' })).toHaveCount(0);
+  await page.getByRole('button', { name: '偏好设置' }).click();
+  const advanced = page.getByRole('button', { name: /高级设置/ });
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: '编辑 暴风资源' })).toHaveCount(0);
+  await advanced.click();
+}
 const fixture = {
   class: [{ type_id: 1, type_name: '电影' }],
   pagecount: 2,
@@ -70,7 +78,7 @@ test('desktop browsing, subscriptions, search and metadata', async ({ page }) =>
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '热门电影' })).toBeVisible();
   await expect(page.getByRole('button', { name: '查看 推荐影片' }).first()).toBeVisible();
-  await page.getByRole('button', { name: '我的订阅' }).click();
+  await openAdvanced(page);
   await page.getByRole('button', { name: '编辑 暴风资源' }).click();
   await page.getByLabel('订阅名称', { exact: true }).fill('暴风测试');
   await page.getByRole('button', { name: '保存修改' }).click();
@@ -83,6 +91,8 @@ test('desktop browsing, subscriptions, search and metadata', async ({ page }) =>
   await expect(page.getByRole('heading', { name: '测试电影', exact: true })).toBeVisible();
   await expect(page.getByText('豆瓣评分（源提供） 7.8')).toBeVisible();
   await expect(page.getByText('这是一段影片介绍')).toBeVisible();
+  await expect(page.getByText(/暴风测试/)).not.toBeVisible();
+  await expect(page.getByText('切换订阅')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '第1集', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/screenshots/hutv-web-detail.png', fullPage: true });
 });
@@ -118,7 +128,7 @@ test('mobile layout and JSON subscription import', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: '打开导航' }).click();
-  await page.getByRole('button', { name: '我的订阅', exact: false }).click();
+  await openAdvanced(page);
   await page.getByRole('button', { name: '添加订阅' }).last().click();
   await page.getByRole('button', { name: 'JSON 批量导入' }).click();
   await page
@@ -198,8 +208,13 @@ test('poster opens details directly and subscription changes keep the selected e
   await page.locator('.poster-rail').first().getByRole('button', { name: '查看 推荐影片' }).click();
   await expect(page.getByLabel('搜索影片')).toHaveValue('');
   await page.getByRole('button', { name: '第2集', exact: true }).click();
+  await expect(page.locator('.editions')).toBeHidden();
+  await page.locator('.playback-options summary').click();
   const alternate = page.locator('.editions button:not(.active)').first();
   await alternate.click();
+  await expect(page.locator('.playback-options summary')).toContainText('手动选线');
+  await page.getByRole('button', { name: '自动换线', exact: true }).click();
+  await expect(page.locator('.playback-options summary')).toContainText('自动换线');
   await expect(page.locator('.episode-grid button.active')).toHaveText('第2集');
   await expect(page.locator('video')).toHaveCount(1);
 });
@@ -219,7 +234,7 @@ test('refresh errors preserve cached recommendations and native source browsing 
   await page.getByRole('button', { name: '刷新热门电影' }).click();
   await expect(page.getByRole('alert')).toContainText('当前保留上次的推荐');
   await expect(page.getByRole('button', { name: '查看 推荐影片' }).first()).toBeVisible();
-  await page.getByRole('button', { name: '我的订阅' }).click();
+  await openAdvanced(page);
   await page.getByRole('button', { name: '浏览内容' }).first().click();
   await expect(page.getByRole('button', { name: '查看 测试电影' })).toBeVisible();
   await expect(page.getByRole('button', { name: '刷新片库', exact: true })).toBeVisible();
@@ -227,14 +242,14 @@ test('refresh errors preserve cached recommendations and native source browsing 
 
 test('request mode is editable and survives reload', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: '我的订阅', exact: false }).click();
+  await openAdvanced(page);
   await page.getByRole('button', { name: '编辑 暴风资源' }).click();
   await expect(page.getByLabel('请求模式', { exact: true })).toHaveValue('auto');
   await page.getByLabel('请求模式', { exact: true }).selectOption('proxy');
   await page.getByRole('button', { name: '保存修改' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
   await page.reload();
-  await page.getByRole('button', { name: '我的订阅', exact: false }).click();
+  await openAdvanced(page);
   await page.getByRole('button', { name: '编辑 暴风资源' }).click();
   await expect(page.getByLabel('请求模式', { exact: true })).toHaveValue('proxy');
 });
@@ -317,17 +332,16 @@ test('M3U8 is the default line while manual line selection is respected', async 
   await page.getByLabel('搜索影片').fill('测试');
   await page.getByLabel('搜索影片').press('Enter');
   await page.getByRole('button', { name: '查看 测试电影' }).first().click();
-  const tabs = page.locator('.episode-section .tabs button');
+  await page.locator('.playback-options summary').click();
+  const tabs = page.locator('.stream-lines button');
   await expect(tabs).toHaveText(['HLS', 'MP4']);
   await expect(tabs.first()).toHaveClass('active');
   await page.getByRole('button', { name: '开始观看', exact: true }).click();
   await expect(page.locator('.player-heading small')).toContainText('HLS');
   await page.getByRole('button', { name: '返回搜索结果', exact: true }).click();
   await page.getByRole('button', { name: '查看 测试电影' }).first().click();
-  await page
-    .locator('.episode-section .tabs')
-    .getByRole('button', { name: 'MP4', exact: true })
-    .click();
+  await page.locator('.playback-options summary').click();
+  await page.locator('.stream-lines').getByRole('button', { name: 'MP4', exact: true }).click();
   await page.getByRole('button', { name: '开始观看', exact: true }).click();
   await expect(page.locator('.player-heading small')).toContainText('MP4');
 });
@@ -387,6 +401,7 @@ test('live guide keeps playback while filtering and wraps within the filtered li
   await page.route('https://example.org/**', (route) => route.abort());
   await page.goto('/');
   await page.getByRole('button', { name: '在线直播' }).click();
+  await expect(page.getByLabel('选择直播源')).toHaveCount(0);
   const guide = page.getByRole('complementary', { name: '频道列表' });
   await guide.getByRole('button', { name: '体育', exact: true }).click();
   await guide.getByRole('button', { name: /体育一台/ }).click();
@@ -438,7 +453,7 @@ test('public sources update independently and respect local choices', async ({ p
   });
   await page.goto('/');
   const open = async () => {
-    await page.getByRole('button', { name: '我的订阅' }).click();
+    await openAdvanced(page);
     await page.locator('.directory-panel summary').click();
   };
   await open();
@@ -462,7 +477,7 @@ test('smart search caps requests and can expand to all local subscriptions', asy
   await page.goto('/');
   await page.getByLabel('搜索影片').fill('测试');
   await page.getByLabel('搜索影片').press('Enter');
-  const more = page.getByRole('button', { name: '搜索全部片源' });
+  const more = page.getByRole('button', { name: '查看更多结果' });
   await expect(more).toBeVisible();
   expect(requests).toHaveLength(3);
   await more.click();
@@ -491,4 +506,45 @@ test('failed stream switches to matching episode only', async ({ page }) => {
   await page.getByRole('button', { name: '第2集', exact: true }).click();
   await expect(page.locator('.episode-grid button.active')).toHaveText('第02集');
   await expect(page.locator('video')).toHaveAttribute('src', 'https://example.org/good.mp4');
+});
+
+test('manual live routing is optional and can return to automatic mode', async ({ page }) => {
+  await page.route('**/api/fetch', (route) =>
+    route.fulfill({
+      body: '体育,#genre#\n比赛,https://example.org/first.mp4\n比赛,https://example.org/second.mp4',
+    })
+  );
+  await page.route('https://example.org/**', (route) => route.abort());
+  await page.goto('/');
+  await page.getByRole('button', { name: '在线直播' }).click();
+  await page.getByRole('button', { name: '观看直播' }).click();
+  await expect(page.locator('video')).toHaveAttribute('src', 'https://example.org/second.mp4');
+  await expect(page.locator('.playback-options .editions')).toBeHidden();
+  await page.locator('.playback-options summary').click();
+  const options = page.locator('.playback-options');
+  await options.getByRole('button', { name: /^1 ·/ }).click();
+  await expect(page.locator('video')).toHaveAttribute('src', 'https://example.org/first.mp4');
+  await expect(page.locator('.player-error')).toBeVisible();
+  await expect(options.locator('summary')).toContainText('手动选线');
+  await expect(options.getByRole('button', { name: /^1 ·/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await options.getByRole('button', { name: '自动换线' }).click();
+  await expect(options.locator('summary')).toContainText('自动换线');
+});
+test('empty film details automatically fall back without a source prompt', async ({ page }) => {
+  let attempts = 0;
+  await page.route('**/api/fetch', (route) => {
+    const url = route.request().postDataJSON().url;
+    const missing = url.includes('ids=') && ++attempts === 1;
+    return route.fulfill({ json: missing ? { list: [] } : fixture });
+  });
+  await page.goto('/');
+  await page.getByLabel('搜索影片').fill('测试');
+  await page.getByLabel('搜索影片').press('Enter');
+  await page.getByRole('button', { name: '查看 测试电影' }).click();
+  await expect(page.getByRole('button', { name: '开始观看' })).toBeVisible();
+  expect(attempts).toBe(2);
+  await expect(page.locator('.playback-options .editions')).toBeHidden();
 });

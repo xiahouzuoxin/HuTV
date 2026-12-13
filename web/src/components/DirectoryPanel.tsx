@@ -45,7 +45,6 @@ export function DirectoryPanel({
           [
             ['publicDirectory', '获取公共片源'],
             ['smartSources', '智能选源'],
-            ['failover', '失败自动换线'],
             ['combineLive', '聚合直播频道'],
           ] as const
         ).map(([k, label]) => (
