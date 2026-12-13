@@ -2,6 +2,10 @@
 
 ## 架构
 
+- `PublicDirectory` 每天检查公共片源目录，校验 SHA-256 和允许的地址。本机订阅优先，公共条目单独保存。
+- `CinemaSearch` 分批调度 `SearchModel`，按片名、年份与类型聚合，复用 30 分钟内的成功结果。
+- `LiveGuideView` 汇总直播列表，通过 `PlaybackDetailLayout` 在内嵌与全屏之间切换。
+
 - `SubscriptionKind` / `Warehouse`：订阅类型、地址、名称及解析后的源。
 - `SubscriptionLoader`：按协议验证并构建订阅；TVBox 支持 ETag / Last-Modified 条件刷新。
 - `TVBoxConfigDecoder`：独立处理 UTF-8 BOM、字符串外 JSON 注释、尾逗号，以及 JPEG / PNG 尾部 `标记**Base64` 包装。
