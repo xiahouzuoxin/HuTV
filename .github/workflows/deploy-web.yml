@@ -79,7 +79,7 @@ jobs:
         run: npx --no-install wrangler deploy
       - name: Verify public deployment
         env:
-          DEPLOYMENT_URL: ${{ vars.HUTV_WEB_URL || 'https://hutv-web.hutv-web.workers.dev' }}
+          DEPLOYMENT_URL: ${{ vars.HUTV_WEB_URL || 'https://hutv-web.monkeyzx.workers.dev' }}
         run: |
           node --input-type=module <<'JS'
           const base = process.env.DEPLOYMENT_URL;

@@ -17,7 +17,7 @@
 
 网页端暂未实现账号／跨设备同步、离线下载、网盘解析、JAR / JS 爬虫、媒体转码和视频分片代理。播放器不能绕过浏览器的格式、跨域、自动播放和后台运行限制；HLS.js 不会增加浏览器解码器。豆瓣推荐不代表订阅源一定有可播放资源，读取失败时保留已有缓存并可手动重试。
 
-在线地址：[https://hutv-web.hutv-web.workers.dev](https://hutv-web.hutv-web.workers.dev)
+在线地址：[https://hutv-web.monkeyzx.workers.dev](https://hutv-web.monkeyzx.workers.dev)
 
 ## 本地运行
 
