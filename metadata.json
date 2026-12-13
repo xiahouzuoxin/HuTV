@@ -1,0 +1,10 @@
+{
+  "upstream": {
+    "vod": "https://raw.githubusercontent.com/cms-player/vod-source/main/source.json",
+    "live": "https://raw.githubusercontent.com/iptv-org/iptv/master/PLAYLISTS.md"
+  },
+  "counts": {
+    "vod": 4,
+    "live": 6
+  }
+}

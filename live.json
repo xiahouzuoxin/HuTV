@@ -1,0 +1,26 @@
+[
+  {
+    "name": "IPTV-org 纪录片",
+    "url": "https://iptv-org.github.io/iptv/categories/documentary.m3u"
+  },
+  {
+    "name": "IPTV-org 科学",
+    "url": "https://iptv-org.github.io/iptv/categories/science.m3u"
+  },
+  {
+    "name": "IPTV-org 教育",
+    "url": "https://iptv-org.github.io/iptv/categories/education.m3u"
+  },
+  {
+    "name": "IPTV-org 音乐",
+    "url": "https://iptv-org.github.io/iptv/categories/music.m3u"
+  },
+  {
+    "name": "IPTV-org 体育",
+    "url": "https://iptv-org.github.io/iptv/categories/sports.m3u"
+  },
+  {
+    "name": "IPTV-org 旅行",
+    "url": "https://iptv-org.github.io/iptv/categories/travel.m3u"
+  }
+]
