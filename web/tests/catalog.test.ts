@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { groupTitles, matchEpisode, seasonOf } from '../src/lib/catalog';
+import {
+  groupTitles,
+  matchEpisode,
+  seasonOf,
+  mergeEditions,
+  sameEdition,
+} from '../src/lib/catalog';
 import type { Episode, Movie, SearchResult } from '../shared/types';
 
 const ep = (name: string): Episode => ({ id: name, line: 'A', url: '', name });
@@ -29,4 +35,14 @@ describe('catalog', () => {
   it('reads explicit seasons only', () => {
     expect(['S02E03', '第2季 第1集', '第24集'].map(seasonOf)).toEqual(['第2季', '第2季', '其他']);
   });
+});
+
+it('merges late sources once and excludes remakes and incompatible media', () => {
+  const movie = { id: '1', title: 'Ａ B', year: '2025', category: '电影' } as Movie;
+  const a = { movie, source: { id: 'a', name: 'a', kind: 'cms' as const, enabled: true, url: '' } };
+  const b = { movie: { ...movie, title: 'ab', category: '' }, source: { ...a.source, id: 'b' } };
+  expect(sameEdition(movie, b.movie)).toBe(true);
+  expect(sameEdition(movie, { ...movie, year: '2024' })).toBe(false);
+  expect(sameEdition(movie, { ...movie, category: '国产剧' })).toBe(false);
+  expect(mergeEditions([a], [b, a], [b])).toEqual([a, b]);
 });

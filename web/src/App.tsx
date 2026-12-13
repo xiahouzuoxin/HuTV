@@ -11,7 +11,15 @@ import {
 } from './lib/sourceData';
 import { Live } from './components/Live';
 import { Episodes } from './components/Episodes';
-import { matchEpisode, groupTitles, mediaKind, titleKey, type Edition } from './lib/catalog';
+import {
+  matchEpisode,
+  groupTitles,
+  mediaKind,
+  titleKey,
+  mergeEditions,
+  sameEdition,
+  type Edition,
+} from './lib/catalog';
 import { clearDiscoveryCache } from './lib/discovery';
 import { Discovery } from './components/Discovery';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -52,7 +60,7 @@ import type {
   HistoryEntry,
 } from '../shared/types';
 import { defaults } from '../shared/defaults';
-import { cms } from './lib/api';
+import { cms, concurrent } from './lib/api';
 import { loadLibrary, saveLibrary, initialLibrary, validateLibrary } from './lib/store';
 import { recordKey, sourceKey, time } from './lib/model';
 import { Card } from './components/Card';
@@ -164,7 +172,15 @@ export default function App() {
   const [scope, setScope] = useState<'auto' | 'all' | 'refresh'>('auto');
   const [more, setMore] = useState(false);
   const failedDetails = useRef(new Set<string>());
-  const [manual, setManual] = useState(false);
+  // A session override is independent of the saved default and the number of routes.
+  const [manualOverride, setManual] = useState<boolean | null>(null);
+  const manual = manualOverride ?? library.settings.failover === false;
+  const [matching, setMatching] = useState(false);
+  const [waitingStream, setWaitingStream] = useState<{
+    detail: Detail;
+    position: number;
+    seen: Set<string>;
+  } | null>(null);
   const tried = useRef(new Set<string>());
   const [showRecent, setShowRecent] = useState(false);
   const source = combined.find((s) => s.id === selectedSource);
@@ -226,7 +242,9 @@ export default function App() {
     setPending(null);
     setEditions([]);
     failedDetails.current.clear();
-    setManual(false);
+    setManual(null);
+    setMatching(false);
+    setWaitingStream(null);
     tried.current = new Set();
     setDetail(null);
     setDetailError('');
@@ -371,14 +389,15 @@ export default function App() {
     retrying = false
   ) => {
     if (!retrying) failedDetails.current.clear();
-    setManual(switching);
+    if (switching) setManual(true);
+    setWaitingStream(null);
     tried.current = new Set();
     const previous =
       switching && (!detail?.movie.year || !movie.year || detail.movie.year === movie.year)
         ? detail?.episode
         : undefined;
     const position = switching ? videoTime() : 0;
-    const wasManual = manual;
+    const wasManual = manualOverride;
     if (!fromShelf && !detail && !pending) scroll.current = window.scrollY;
 
     setPending(null);
@@ -615,12 +634,72 @@ export default function App() {
     [detail?.movie]
   );
   const titles = useMemo(() => groupTitles(results), [results]);
-  const versions =
-    view === 'search' && detail
-      ? titles.find((group) =>
-          group.some((x) => x.movie.id === detail.movie.id && x.source.id === detail.source.id)
-        ) ?? editions
-      : editions;
+  // Keep the clicked result as the anchor even when a late response changes
+  // the first card in its group or a manual switch selects a supplemental source.
+  const selectedResult = view === 'search' ? editions[0] : undefined;
+  const resultEditions = useMemo(() => {
+    if (!selectedResult) return [];
+    return results.flatMap(({ source, items }) =>
+      items
+        .filter((movie) => sameEdition(movie, selectedResult.movie))
+        .map((movie) => ({ movie, source }))
+    );
+  }, [selectedResult, results]);
+  const versions = useMemo(() => {
+    if (!detail || detail.live) return [];
+    return mergeEditions(editions, resultEditions, [
+      { movie: detail.movie, source: detail.source },
+    ]);
+  }, [editions, resultEditions, detail?.source, detail?.movie]);
+
+  // A keyword search can stop on two unrelated hits. Only supplement a lone
+  // result, after the original batch settles. Never fan out to every provider.
+  useEffect(() => {
+    if (!selectedResult || searching || resultEditions.length > 1 || !smart) return;
+    const { movie: anchor, source: primary } = selectedResult;
+    const checked = new Set([primary.id]);
+    if (keyword === anchor.title) {
+      for (const result of results) if (result.status === 'done') checked.add(result.source.id);
+    }
+    const candidates = ranked(enabledCMS.filter((s) => !checked.has(s.id))).slice(0, 3);
+    if (!candidates.length) return;
+    const c = new AbortController();
+    setMatching(true);
+    void concurrent(candidates, library.settings.concurrency, c.signal, async (source) => {
+      try {
+        const items = await searchItems(source, anchor.title, c.signal);
+        if (c.signal.aborted) return;
+        const extra = items
+          .filter((movie) => sameEdition(movie, anchor))
+          .map((movie) => ({ movie, source }));
+        if (extra.length) setEditions((old) => mergeEditions(old, extra));
+      } catch {
+        // Alternative providers are optional. Keep the current film mounted.
+      }
+    }).finally(() => {
+      if (!c.signal.aborted) setMatching(false);
+    });
+    return () => {
+      c.abort();
+      setMatching(false);
+    };
+  }, [
+    selectedResult,
+    searching,
+    resultEditions,
+    keyword,
+    results,
+    smart,
+    enabledCMS,
+    library.settings.concurrency,
+  ]);
+
+  const selectMode = (isManual: boolean) => {
+    setManual(isManual);
+    tried.current = new Set();
+    failedDetails.current.clear();
+    setWaitingStream(null);
+  };
   // Alternate results can arrive after the first provider has returned an empty detail.
   useEffect(() => {
     if (
@@ -628,7 +707,6 @@ export default function App() {
       detail.live ||
       manual ||
       detailLoading ||
-      library.settings.failover === false ||
       (!detailError && detail.movie.episodes.length)
     )
       return;
@@ -637,18 +715,13 @@ export default function App() {
     if (attempted.size >= 3) return;
     const alternative = versions.find(
       ({ movie, source }) =>
-        !attempted.has(recordKey(source, movie)) &&
-        titleKey(movie.title) === titleKey(detail.movie.title) &&
-        movie.year === detail.movie.year &&
-        (!mediaKind(movie) ||
-          !mediaKind(detail.movie) ||
-          mediaKind(movie) === mediaKind(detail.movie))
+        !attempted.has(recordKey(source, movie)) && sameEdition(movie, detail.movie)
     );
     if (alternative)
       void openMovie(alternative.movie, alternative.source, undefined, false, false, true);
-  }, [detail, manual, detailLoading, detailError, versions, library.settings.failover]);
+  }, [detail, manual, detailLoading, detailError, versions]);
   const fallback = async (position: number) => {
-    if (!detail?.episode || manual || library.settings.failover === false) return;
+    if (!detail?.episode || manual) return;
     const seen = tried.current;
     const current = detail.episode;
     seen.add(current.url);
@@ -672,11 +745,13 @@ export default function App() {
       return;
     }
     const options = versions.filter(
-      (x) =>
-        x.source.id !== detail.source.id &&
-        x.movie.year === detail.movie.year &&
-        titleKey(x.movie.title) === titleKey(detail.movie.title)
+      (x) => x.source.id !== detail.source.id && sameEdition(x.movie, detail.movie)
     );
+    if (!options.length) {
+      // Player emits failure only once. A slower provider can still arrive.
+      setWaitingStream({ detail, position: start, seen });
+      return;
+    }
     for (const { source, movie } of options
       .sort((a, b) => score(b.source) - score(a.source))
       .slice(0, 3)) {
@@ -685,12 +760,7 @@ export default function App() {
       if (known.length && known.every((ep) => seen.has(ep.url))) continue;
       try {
         const fresh = (await cms(source, 'detail', { ids: movie.id }, signal)).items[0];
-        if (
-          !fresh ||
-          titleKey(fresh.title) !== titleKey(detail.movie.title) ||
-          fresh.year !== detail.movie.year
-        )
-          continue;
+        if (!fresh || !sameEdition(fresh, detail.movie)) continue;
         const ep = matchEpisode(
           fresh.episodes.filter((e) => !seen.has(e.url)),
           current,
@@ -705,6 +775,20 @@ export default function App() {
       }
     }
   };
+  useEffect(() => {
+    if (!waitingStream) return;
+    if (manual || detail !== waitingStream.detail || tried.current !== waitingStream.seen) {
+      setWaitingStream(null);
+    } else if (
+      versions.some(
+        ({ source, movie }) => source.id !== detail.source.id && sameEdition(movie, detail.movie)
+      )
+    ) {
+      setWaitingStream(null);
+      void fallback(waitingStream.position);
+    }
+  }, [waitingStream, detail, manual, versions]);
+
   const resume = library.history.find(
     (h) => h.id === openingKey && h.position > 0 && (!h.duration || h.position < h.duration - 5)
   );
@@ -954,60 +1038,60 @@ export default function App() {
                   }}
                 />
               )}
-              {!detail.live && (versions.length > 1 || lines.length > 1) && (
+              {!detail.live && (
                 <details className="playback-options">
                   <summary>
-                    播放选项{' '}
-                    <small>
-                      {manual
-                        ? '手动选线'
-                        : library.settings.failover !== false
-                        ? '自动换线'
-                        : '切换线路'}
-                    </small>
+                    播放选项 <small>{manual ? '手动选线' : '自动换线'}</small>
                     <ChevronDown size={15} />
                   </summary>
-                  {(versions.length > 1 ||
-                    (versions.length > 0 && library.settings.failover !== false)) && (
-                    <div className="tabs editions" aria-label="播放版本">
-                      <span>播放源</span>
-                      {library.settings.failover !== false && (
-                        <button
-                          className={manual ? '' : 'active'}
-                          aria-pressed={!manual}
-                          onClick={() => {
-                            setManual(false);
-                            tried.current = new Set();
-                          }}
-                        >
-                          自动换线
-                        </button>
-                      )}
-                      {versions.map(({ source, movie }) => (
-                        <button
-                          key={source.id + '|' + movie.id}
-                          aria-pressed={
-                            detail.source.id === source.id && detail.movie.id === movie.id
-                          }
-                          className={
-                            detail.source.id === source.id && detail.movie.id === movie.id
-                              ? 'active'
-                              : ''
-                          }
-                          onClick={() => {
-                            if (detail.source.id !== source.id || detail.movie.id !== movie.id)
-                              void openMovie(movie, source, undefined, true);
-                            else {
-                              setManual(true);
-                              tried.current = new Set();
-                            }
-                          }}
-                        >
-                          {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div className="tabs route-mode" role="group" aria-label="选线模式">
+                    <button
+                      className={manual ? '' : 'active'}
+                      aria-pressed={!manual}
+                      onClick={() => selectMode(false)}
+                    >
+                      自动换线
+                    </button>
+                    <button
+                      className={manual ? 'active' : ''}
+                      aria-pressed={manual}
+                      onClick={() => selectMode(true)}
+                    >
+                      手动选线
+                    </button>
+                    {versions.length === 1 && lines.length <= 1 && (
+                      <small role="status">
+                        {matching || (view === 'search' && searching)
+                          ? '正在查找备用片源…'
+                          : detailLoading
+                          ? '正在加载线路…'
+                          : '暂无备用线路'}
+                      </small>
+                    )}
+                  </div>
+                  <div className="tabs editions" aria-label="播放版本">
+                    <span>播放源</span>
+                    {versions.map(({ source, movie }) => (
+                      <button
+                        key={source.id + '|' + movie.id}
+                        aria-pressed={
+                          detail.source.id === source.id && detail.movie.id === movie.id
+                        }
+                        className={
+                          detail.source.id === source.id && detail.movie.id === movie.id
+                            ? 'active'
+                            : ''
+                        }
+                        onClick={() => {
+                          if (detail.source.id !== source.id || detail.movie.id !== movie.id)
+                            void openMovie(movie, source, undefined, true);
+                          else selectMode(true);
+                        }}
+                      >
+                        {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
+                      </button>
+                    ))}
+                  </div>
 
                   {lines.length > 1 && (
                     <div className="tabs editions stream-lines" aria-label="播放线路">
@@ -1017,8 +1101,7 @@ export default function App() {
                           key={l}
                           className={line === l ? 'active' : ''}
                           onClick={() => {
-                            setManual(true);
-                            tried.current = new Set();
+                            selectMode(true);
                             if (!detail.episode) {
                               setLine(l);
                               return;

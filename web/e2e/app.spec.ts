@@ -548,3 +548,93 @@ test('empty film details automatically fall back without a source prompt', async
   expect(attempts).toBe(2);
   await expect(page.locator('.playback-options .editions')).toBeHidden();
 });
+
+test('single-source details keep both routing modes even with failover disabled', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route('**/HuTV/source-data/**', (route) => route.abort());
+  let supplement = 0;
+  await page.route('**/api/fetch', (route) => {
+    const url = new URL(route.request().postDataJSON().url);
+    if (url.searchParams.get('wd') === '测试电影') {
+      supplement++;
+      return route.fulfill({ json: { list: [] } });
+    }
+    if (url.hostname === 'bfzyapi.com') return route.fulfill({ json: fixture });
+    return route.fulfill({ json: { list: [{ ...fixture.list[0], vod_name: '其他影片' }] } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '打开导航' }).click();
+  await page.getByRole('button', { name: '偏好设置' }).click();
+  await page.locator('.setting-row').filter({ hasText: '自动换线' }).click();
+  await expect(page.getByLabel('自动换线', { exact: true })).not.toBeChecked();
+  await page.getByRole('button', { name: '打开导航' }).click();
+  await page.getByRole('button', { name: '发现片库' }).click();
+  const input = page.getByLabel('搜索影片');
+  await input.fill('测试');
+  await input.press('Enter');
+  const card = page.getByRole('button', { name: '查看 测试电影' });
+  await card.click();
+  const panel = page.locator('.playback-options');
+  await expect(panel.locator('summary')).toContainText('手动选线');
+  await panel.locator('summary').click();
+  await expect(panel.getByText('暂无备用线路')).toBeVisible();
+  expect(supplement).toBe(3);
+  await expect(panel.locator('.editions button')).toHaveCount(1);
+  await panel.getByRole('button', { name: '自动换线' }).click();
+  await expect(panel.locator('summary')).toContainText('自动换线');
+  await panel.getByRole('button', { name: '手动选线' }).click();
+  await expect(panel.locator('summary')).toContainText('手动选线');
+  await panel.getByRole('button', { name: '自动换线' }).click();
+  await page.getByRole('button', { name: '返回搜索结果' }).click();
+  await card.click();
+  await expect(panel.locator('summary')).toContainText('手动选线');
+});
+
+for (const manual of [true, false]) {
+  test(
+    'late exact-title alternatives respect ' + (manual ? 'manual selection' : 'automatic recovery'),
+    async ({ page }) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route('**/HuTV/source-data/**', (route) => route.abort());
+      await page.route('https://example.org/**', (route) => route.abort());
+      await page.route('**/api/fetch', async (route) => {
+        const url = new URL(route.request().postDataJSON().url);
+        const primary = url.hostname === 'bfzyapi.com';
+        const exact = url.searchParams.get('wd') === '测试电影';
+        if (exact) await gate;
+        const movie = {
+          ...fixture.list[0],
+          vod_name: primary || exact || url.searchParams.has('ids') ? '测试电影' : '不相关影片',
+          vod_play_url: '第2集$https://example.org/' + (primary ? 'first' : 'second') + '.mp4',
+          vod_year: !primary && url.hostname !== 'api.ffzyapi.com' ? 2020 : 2026,
+        };
+        return route.fulfill({ json: { list: [movie] } });
+      });
+      await page.goto('/');
+      await page.getByLabel('搜索影片').fill('测试');
+      await page.getByLabel('搜索影片').press('Enter');
+      await page.getByRole('button', { name: '查看 测试电影' }).click();
+      const panel = page.locator('.playback-options');
+      await panel.locator('summary').click();
+      await expect(panel.getByText('正在查找备用片源…')).toBeVisible();
+      if (manual) await panel.getByRole('button', { name: '手动选线' }).click();
+      await page.getByRole('button', { name: '开始观看' }).click();
+      await expect(page.locator('.player-error')).toBeVisible();
+      release();
+      await expect(panel.locator('.editions button')).toHaveCount(2);
+      if (manual) {
+        await expect(panel.locator('summary')).toContainText('手动选线');
+        await expect(page.locator('video')).toHaveAttribute('src', /first\.mp4/);
+        await panel.getByRole('button', { name: /非凡资源/ }).click();
+      }
+      await expect(page.locator('video')).toHaveAttribute('src', /second\.mp4/);
+      await expect(panel.locator('.editions button')).toHaveCount(2);
+      await expect(panel.locator('summary')).toContainText(manual ? '手动选线' : '自动换线');
+    }
+  );
+}
