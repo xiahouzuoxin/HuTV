@@ -7,7 +7,7 @@ struct LiveSourceSelection {
 }
 
 struct LiveSourcePicker: View {
-    @AppStorage("playback.autoRoute") private var automatic = true
+    @Binding var automatic: Bool
     @Environment(\.dismiss) private var dismiss
     let channel: LiveChannel
     let source: TVBoxLive

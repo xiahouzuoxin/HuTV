@@ -7,12 +7,14 @@ struct CinemaMatch: Identifiable {
     var id: String { item.id }
 
     static func normalize(_ value: String) -> String {
-        value.lowercased().filter { !$0.isWhitespace }
+        value.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
     }
 
     var key: String {
         let type = item.category ?? ""
-        let kind = type.contains("剧") ? "剧" : type.contains("片") ? "片" : type
+        let series = ["剧集", "连续剧", "电视剧", "美剧", "韩剧", "日剧", "国产剧", "港剧", "台剧", "欧美剧", "海外剧"]
+        let kind = series.contains(where: { type.contains($0) }) ? "tv" :
+            (type.contains("电影") || type.hasSuffix("片") ? "movie" : "")
         return [Self.normalize(item.title), item.year ?? "", kind].joined(separator: "|")
     }
 

@@ -64,7 +64,9 @@ final class PublicDirectory {
                     let bytes = try await fetch(key)
                     let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
                     guard manifest.files[key] == hash else { throw URLError(.badServerResponse) }
-                    for entry in try JSONDecoder().decode([Entry].self, from: bytes) {
+                    let entries = try JSONDecoder().decode([Entry].self, from: bytes)
+                    guard entries.count <= 100 else { throw URLError(.cannotParseResponse) }
+                    for entry in entries {
                         let live = key == "live"
                         guard Self.accepts(entry, live: live), let url = URL(string: entry.url) else {
                             throw URLError(.badURL)
@@ -76,6 +78,7 @@ final class PublicDirectory {
                     }
                 }
                 try Task.checkCancellation()
+                guard !result.isEmpty else { throw URLError(.cannotParseResponse) }
                 let fresh = Snapshot(version: manifest.version, warehouses: result)
                 defaults.set(try JSONEncoder().encode(fresh), forKey: "directory.snapshot")
                 snapshot = fresh

@@ -10,7 +10,7 @@ struct PlaybackSourceSelection {
 }
 
 struct PlaybackSourcePicker: View {
-    @AppStorage("playback.autoRoute") private var automatic = true
+    @Binding var automatic: Bool
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
     let source: TVBoxSite
@@ -91,12 +91,12 @@ private struct EpisodeSourceChoices: View {
                         ForEach(episodes.filter { $0.line == line }) { episode in
                             Button {
                                 onSelect(PlaybackSourceSelection(item: item, source: source, episodes: episodes,
-                                                               episode: episode, keepPosition: keepPosition, detail: detail))
+                                                               episode: episode, keepPosition: keepPosition && episode.episodeKey == current.episodeKey, detail: detail))
                             } label: {
                                 HStack {
                                     Text(episode.name)
                                     Spacer()
-                                    if episode.name == current.name {
+                                    if episode.episodeKey == current.episodeKey {
                                         Text("同名集数").font(.caption).foregroundStyle(.secondary)
                                     }
                                     if !episode.isDirectMedia {

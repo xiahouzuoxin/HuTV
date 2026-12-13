@@ -19,8 +19,8 @@ enum WatchTarget: Codable, Sendable {
     }
     var subtitle: String {
         switch self {
-        case .vod(_, let source, let episode): "\(source.name) · \(episode.line) · \(episode.name)"
-        case .live(_, let source): "直播 · \(source.name)"
+        case .vod(_, _, let episode): episode.name
+        case .live(let channel, _): channel.group.isEmpty ? "直播" : channel.group
         }
     }
     var posterURL: URL? {

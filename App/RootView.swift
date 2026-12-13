@@ -21,7 +21,11 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .tint(Color(red: 0.97, green: 0.17, blue: 0.23))
         .task(id: "\(scenePhase)|\(store.directory.enabled)") {
-            if scenePhase == .active { await store.directory.refresh() }
+            guard scenePhase == .active, store.directory.enabled else { return }
+            while !Task.isCancelled {
+                await store.directory.refresh()
+                do { try await Task.sleep(for: .seconds(3600)) } catch { return }
+            }
         }
         .task(id: "\(scenePhase)|\(autoRefresh)|\(refreshHours)") {
             guard scenePhase == .active, autoRefresh else { return }

@@ -19,7 +19,7 @@ struct StorageSettingsSections: View {
                 SettingsOption("保留订阅、历史和设置；不清理正在播放的缓冲，也不会缩小安装包。") {
                     Button("清空网络缓存") {
                         AppMaintenance.clearCache()
-            CinemaSearch.clearCache()
+                        CinemaSearch.clearCache()
                         cacheBytes = AppMaintenance.cacheBytes()
                         message = "已清空 App 网络缓存。系统或播放器自行管理的缓冲不在此范围内。"
                     }

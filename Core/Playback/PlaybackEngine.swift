@@ -143,6 +143,12 @@ struct NativePlayerView: View {
                                    buffer: preferredBufferDuration, volume: volume,
                                    onProgress: onProgress, onEnded: onEnded, engine: engine, paused: requestedPaused)
         }
+        .task(id: "\(retryGeneration)|\(scenePhase)") {
+            guard scenePhase == .active, onFailure != nil else { return }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard !controller.ready, !controller.isPaused, controller.errorMessage == nil, !reloading else { return }
+            onFailure?()
+        }
         .onChange(of: controller.errorMessage) { _, error in
             if error != nil && !controller.needsRecovery && !reloading && scenePhase == .active { onFailure?() }
         }

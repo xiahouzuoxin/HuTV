@@ -8,7 +8,7 @@ struct LivePlayerView: View {
     var onClose: (() -> Void)? = nil
     var previous: (() -> Void)? = nil
     var next: (() -> Void)? = nil
-    @AppStorage("playback.autoRoute") private var automatic = true
+    @State private var automatic = true
     @State private var retries = 0
     @State private var selectedLine = 0
     @State private var activeChannel: LiveChannel?
@@ -38,7 +38,10 @@ struct LivePlayerView: View {
                     }
                 }, onPrevious: previous, onNext: next, canPrevious: previous != nil, canNext: next != nil,
                    isLive: true, onReload: {
-                    if fullscreen != nil { let stream = channel.streams[selectedLine]; return PlaybackResource(url: stream.url, headers: stream.headers) }
+                    if fullscreen != nil {
+                        let stream = channel.streams[selectedLine]
+                        return PlaybackResource(url: stream.url, headers: stream.headers)
+                    }
                     let channels = try await LivePlaylistLoader().load(from: source)
                     guard let fresh = channels.first(where: { $0.id == channel.id || ($0.name == channel.name && $0.group == channel.group) }),
                           !fresh.streams.isEmpty else { throw LivePlaylistError.emptyPlaylist }
@@ -66,7 +69,7 @@ struct LivePlayerView: View {
             }
         }
         .sheet(isPresented: $showingSourcePicker) {
-            LiveSourcePicker(channel: channel, source: source, selectedLine: selectedLine) { selection in
+            LiveSourcePicker(automatic: $automatic, channel: channel, source: source, selectedLine: selectedLine) { selection in
                 guard selection.channel.streams.indices.contains(selection.line) else { return }
                 automatic = false
                 retries = 0

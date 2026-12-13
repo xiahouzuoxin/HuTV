@@ -9,6 +9,8 @@ struct MediaDetailView: View {
     @State private var route = ""
     @State private var reversed = false
     @State private var page = 0
+    @State private var season = ""
+    @State private var automatic = true
     @State private var selectedItem: MediaItem?
     @State private var selectedSource: TVBoxSite?
     private var activeItem: MediaItem { selectedItem ?? item }
@@ -35,9 +37,10 @@ struct MediaDetailView: View {
     var body: some View {
         PlaybackDetailLayout(isPlaying: playback != nil, fullscreen: $isFullscreen) {
             if let playback {
-                OnDemandPlayerView(playback: playback, alternatives: alternatives, isFullscreen: $isFullscreen, onClose: { self.playback = nil }, onSourceSelected: { selection in
+                OnDemandPlayerView(playback: playback, alternatives: alternatives, automatic: $automatic, isFullscreen: $isFullscreen, onClose: { self.playback = nil }, onSourceSelected: { selection in
                     preparationTask?.cancel()
                     route = selection.episode.line
+                    season = selection.episode.seasonLabel
                     page = 0
                     selectedItem = selection.item
                     selectedSource = selection.source
@@ -105,14 +108,16 @@ struct MediaDetailView: View {
                                 Text(detail.summary).textSelection(.enabled)
                             }
                         }
-                        if let record = history.resumeRecord(sourceID: activeItem.sourceID, detailID: activeItem.detailID),
+                        if playback == nil, let record = history.resumeRecord(sourceID: activeItem.sourceID, detailID: activeItem.detailID),
                            case .vod(_, _, let saved) = record.target,
                            let episode = detail.episodes.first(where: { $0.line == saved.line && $0.name == saved.name }) {
                             Button("继续观看 · \(episode.name) · \(Int(record.position) / 60):\(String(format: "%02d", Int(record.position) % 60))") {
                                 play(episode, startPosition: record.resumePosition)
                             }
                             .buttonStyle(.borderedProminent)
-                        } else if let episode = MediaEpisode.prioritized(detail.episodes).first(where: { $0.isDirectMedia }) {
+                        } else if playback == nil, let episode = MediaEpisode.prioritized(detail.episodes).first(where: {
+                            $0.isDirectMedia && (route.isEmpty || $0.line == route) && (season.isEmpty || $0.seasonLabel == season)
+                        }) {
                             Button("开始观看") { play(episode) }
                                 .buttonStyle(.borderedProminent)
                         }
@@ -138,16 +143,46 @@ struct MediaDetailView: View {
 
     private func episodeSection(_ detail: MediaDetail) -> some View {
         let line = orderedLines.contains(route) ? route : orderedLines.first ?? ""
-        let episodes = detail.episodes.filter { $0.line == line }
+        let all = detail.episodes.filter { $0.line == line }
+        var seen = Set<String>()
+        let seasons = all.map(\.seasonLabel).filter { seen.insert($0).inserted }
+        let currentSeason = seasons.contains(season) ? season : seasons.first ?? ""
+        let episodes = seasons.count <= 1 ? all : all.filter { $0.seasonLabel == currentSeason }
         let ordered = reversed ? Array(episodes.reversed()) : episodes
         let pages = max(1, (ordered.count + 35) / 36)
         let offset = min(page, pages - 1) * 36
         return Section {
+            Toggle("播放失败时自动换线", isOn: $automatic)
+            if alternatives.count > 1 {
+                Menu {
+                    ForEach(alternatives) { match in
+                        Button(match.source.title) { switchProvider(match) }
+                            .disabled(match.item.id == activeItem.id)
+                    }
+                } label: { LabeledContent("播放源", value: activeSource.name) }
+            }
+            if orderedLines.isEmpty { Text("暂无播放线路，请尝试其他片源。").foregroundStyle(.secondary) }
             Picker("播放线路", selection: Binding(get: { line }, set: { value in
+                automatic = false
                 route = value
+                season = ""
                 page = 0
+                if let playback {
+                    guard let next = detail.episodes.first(where: {
+                        $0.line == value && $0.episodeKey == playback.queue.current.episodeKey && $0.isDirectMedia
+                    }) else {
+                        playbackError = "目标线路没有当前集，请手动选集。"
+                        return
+                    }
+                    play(next, startPosition: playback.position)
+                }
             })) {
                 ForEach(orderedLines, id: \.self) { Text($0).tag($0) }
+            }
+            if seasons.count > 1 {
+                Picker("分季", selection: Binding(get: { currentSeason }, set: { season = $0; page = 0 })) {
+                    ForEach(seasons, id: \.self) { Text($0).tag($0) }
+                }
             }
             HStack {
                 Text("共 \(ordered.count) 集")
@@ -165,7 +200,7 @@ struct MediaDetailView: View {
                 ForEach(ordered.dropFirst(offset).prefix(36)) { episode in
                     Button {
                         let current = playback?.queue.current
-                        let keep = current?.name == episode.name && current?.line != episode.line
+                        let keep = current?.episodeKey == episode.episodeKey && current?.line != episode.line
                         play(episode, startPosition: keep ? playback?.position : nil)
                     } label: {
                         Text(episode.name).font(.subheadline).lineLimit(2)
@@ -183,11 +218,63 @@ struct MediaDetailView: View {
         } header: { Text("选集") }
     }
 
+    private func switchProvider(_ match: CinemaMatch) {
+        guard !isPreparingPlayback else { return }
+        automatic = false
+        isPreparingPlayback = true
+        preparationTask = Task { @MainActor in
+            defer { isPreparingPlayback = false }
+            do {
+                let loaded = try await match.source.provider.detail(id: match.item.detailID)
+                try Task.checkCancellation()
+                guard loaded.episodes.contains(where: { $0.isDirectMedia }) else {
+                    playbackError = "该片源暂无可直接播放的线路。"
+                    return
+                }
+                selectedItem = match.item
+                selectedSource = match.source.provider.source
+                detail = loaded
+                route = ""
+                season = ""
+                page = 0
+                if let playback {
+                    history.flushPending()
+                    guard let next = loaded.episodes.first(where: {
+                        $0.isDirectMedia && $0.episodeKey == playback.queue.current.episodeKey
+                    }) else {
+                        self.playback = nil
+                        isFullscreen = false
+                        playbackError = "已切换片源，请重新选择集数。"
+                        return
+                    }
+                    playback.select(item: match.item, source: match.source.provider.source, episodes: loaded.episodes,
+                                    episode: next, keepPosition: true, episodeStart: history.episodeStart(for: match.item))
+                    route = next.line
+                    season = next.seasonLabel
+                }
+            } catch {
+                if !Task.isCancelled { playbackError = error.localizedDescription }
+            }
+        }
+    }
+
     @MainActor private func load() async {
         guard detail == nil else { return }
         do {
             let loaded = try await provider.detail(id: item.detailID)
             guard !Task.isCancelled, selectedItem == nil else { return }
+            if !loaded.episodes.contains(where: { $0.isDirectMedia }) && resumeRecord == nil {
+                for match in alternatives where match.item.id != item.id {
+                    guard !Task.isCancelled else { return }
+                    if let fresh = try? await match.source.provider.detail(id: match.item.detailID),
+                       fresh.episodes.contains(where: { $0.isDirectMedia }) {
+                        selectedItem = match.item
+                        selectedSource = match.source.provider.source
+                        detail = fresh
+                        return
+                    }
+                }
+            }
             detail = loaded
             if !didHandleInitialResume, let record = resumeRecord, case .vod(_, _, let saved) = record.target {
                 didHandleInitialResume = true
@@ -230,6 +317,8 @@ struct MediaDetailView: View {
                     playbackError = "该集已变化或需要额外解析，请重新选择线路。"
                     return
                 }
+                route = current.line
+                season = current.seasonLabel
                 detail = fresh
                 let position = startPosition ?? history.resumeRecord(sourceID: item.sourceID, detailID: item.detailID,
                                                                        episode: current)?.resumePosition ?? 0
@@ -259,7 +348,7 @@ private struct OnDemandPlayerView: View {
     @Environment(HistoryStore.self) private var history
     @Bindable var playback: OnDemandPlaybackSession
     let alternatives: [CinemaMatch]
-    @AppStorage("playback.autoRoute") private var automatic = true
+    @Binding var automatic: Bool
     @State private var attempted = Set<String>()
     @State private var failure: UUID?
     @Binding var isFullscreen: Bool
@@ -312,13 +401,13 @@ private struct OnDemandPlayerView: View {
             }
         }
         .onChange(of: run) { finished = false; failure = nil }
-        .onChange(of: episode.name) { attempted.removeAll() }
+        .onChange(of: episode.episodeKey) { attempted.removeAll() }
         .task(id: failure) {
             if failure == run { await failover(run, episode: episode) }
         }
         .onDisappear { history.flushPending() }
         .sheet(isPresented: $showingSourcePicker) {
-            PlaybackSourcePicker(item: playback.item, source: playback.source,
+            PlaybackSourcePicker(automatic: $automatic, item: playback.item, source: playback.source,
                                  episodes: playback.allEpisodes, current: playback.queue.current) { selection in
                 automatic = false
                 attempted.removeAll()
@@ -340,7 +429,7 @@ private struct OnDemandPlayerView: View {
         func apply(_ item: MediaItem, _ source: TVBoxSite, _ episodes: [MediaEpisode], _ detail: MediaDetail?) -> Bool {
             guard !Task.isCancelled, automatic, !showingSourcePicker, playback.revision == run,
                   let next = MediaEpisode.prioritized(episodes).first(where: {
-                      $0.name == episode.name && $0.isDirectMedia && !attempted.contains($0.url)
+                      $0.episodeKey == episode.episodeKey && $0.isDirectMedia && !attempted.contains($0.url)
                   }) else { return false }
             history.flushPending()
             playback.select(item: item, source: source, episodes: episodes, episode: next,
