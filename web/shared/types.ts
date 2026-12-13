@@ -64,6 +64,11 @@ export interface HistoryEntry {
   live?: boolean;
 }
 export interface Settings {
+  publicDirectory?: boolean;
+  excludedPublic?: string[];
+  smartSources?: boolean;
+  failover?: boolean;
+  combineLive?: boolean;
   concurrency: number;
   rate: number;
   autoNext: boolean;

@@ -411,3 +411,84 @@ test('live guide keeps playback while filtering and wraps within the filtered li
     );
   }
 });
+
+test('public sources update independently and respect local choices', async ({ page }) => {
+  const { createHash } = await import('node:crypto');
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  const vod = JSON.stringify([
+    { name: '额外测试源', url: 'https://api.tiankongapi.com/api.php/provide/vod/' },
+  ]);
+  const requests: string[] = [];
+  await page.route('**/HuTV/source-data/**', (r) => {
+    const path = r.request().url().split('/').pop()!;
+    requests.push(path);
+    return r.fulfill({
+      contentType: 'application/json',
+      body:
+        path === 'manifest.json'
+          ? JSON.stringify({
+              schema: 1,
+              version: sha(vod),
+              files: { vod: sha(vod), live: sha('[]') },
+            })
+          : path === 'vod.json'
+          ? vod
+          : '[]',
+    });
+  });
+  await page.goto('/');
+  const open = async () => {
+    await page.getByRole('button', { name: '我的订阅' }).click();
+    await page.locator('.directory-panel summary').click();
+  };
+  await open();
+  await page.getByLabel('额外测试源', { exact: false }).uncheck();
+  await page.getByLabel('启用 暴风资源').uncheck();
+  await page.getByRole('button', { name: '立即更新' }).click();
+  await expect.poll(() => requests.length).toBe(4);
+  await expect(page.getByRole('button', { name: '立即更新' })).toBeEnabled();
+  await page.reload();
+  await open();
+  await expect(page.getByLabel('额外测试源', { exact: false })).not.toBeChecked();
+  await expect(page.getByLabel('启用 暴风资源')).not.toBeChecked();
+  expect(requests).toHaveLength(4);
+});
+test('smart search caps requests and can expand to all local subscriptions', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/api/fetch') && r.postDataJSON()?.url.includes('wd='))
+      requests.push(r.url());
+  });
+  await page.goto('/');
+  await page.getByLabel('搜索影片').fill('测试');
+  await page.getByLabel('搜索影片').press('Enter');
+  const more = page.getByRole('button', { name: '搜索全部片源' });
+  await expect(more).toBeVisible();
+  expect(requests).toHaveLength(3);
+  await more.click();
+  await expect(page.getByRole('button', { name: '重新搜索' })).toBeVisible();
+  expect(requests).toHaveLength(13);
+});
+test('failed stream switches to matching episode only', async ({ page }) => {
+  const lines = {
+    ...fixture,
+    list: [
+      {
+        ...fixture.list[0],
+        vod_play_from: '线路A$$$线路B',
+        vod_play_url:
+          '第1集$https://example.org/one.mp4#第2集$https://example.org/bad.mp4$$$第1集$https://example.org/other.mp4#第02集$https://example.org/good.mp4',
+      },
+    ],
+  };
+  await page.route('**/api/fetch', (r) => r.fulfill({ json: lines }));
+  await page.route('https://example.org/bad.mp4', (r) => r.abort());
+  await page.route('https://example.org/good.mp4', (r) => r.abort());
+  await page.goto('/');
+  await page.getByLabel('搜索影片').fill('测试');
+  await page.getByLabel('搜索影片').press('Enter');
+  await page.getByRole('button', { name: '查看 测试电影' }).click();
+  await page.getByRole('button', { name: '第2集', exact: true }).click();
+  await expect(page.locator('.episode-grid button.active')).toHaveText('第02集');
+  await expect(page.locator('video')).toHaveAttribute('src', 'https://example.org/good.mp4');
+});

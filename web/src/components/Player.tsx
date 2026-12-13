@@ -15,10 +15,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { Movie, Episode, Settings } from '../../shared/types';
+import { observe } from '../lib/sourceData';
+import type { Movie, Episode, Settings, Source } from '../../shared/types';
 import { enterFullscreen, type FullscreenMode, type WebkitVideo } from '../lib/fullscreen';
 import { time } from '../lib/model';
 interface Props {
+  source: Source;
+  onFailure: (position: number) => void;
   movie: Movie;
   episode: Episode;
   settings: Settings;
@@ -31,6 +34,8 @@ interface Props {
   onReload?: () => Promise<void>;
 }
 export function Player({
+  source,
+  onFailure,
   movie,
   episode,
   settings,
@@ -48,6 +53,8 @@ export function Player({
     lastSave = useRef(0),
     latest = useRef(onProgress);
   latest.current = onProgress;
+  const failure = useRef(onFailure);
+  failure.current = onFailure;
   const [paused, setPaused] = useState(true),
     [position, setPosition] = useState(0),
     [duration, setDuration] = useState(0),
@@ -85,9 +92,24 @@ export function Player({
     let hls: Hls | undefined;
     let alive = true;
     let connectionTimer: ReturnType<typeof setTimeout>;
+    let failed = false,
+      started = false;
+    const began = performance.now();
+    const playing = () => {
+      clearTimeout(connectionTimer);
+      if (!started && alive && !failed) observe(source, 'play', performance.now() - began, true);
+      started = true;
+    };
+    const waiting = () => {
+      if (started && !v.paused && !v.seeking && !failed) {
+        clearTimeout(connectionTimer);
+        connectionTimer = setTimeout(() => {
+          if (!v.paused && v.readyState < 3) fail();
+        }, 15000);
+      }
+    };
     const metadata = () => {
       if (!alive) return;
-      clearTimeout(connectionTimer);
       ready.current = true;
       setDuration(Number.isFinite(v.duration) ? v.duration : 0);
       if (!live && Number.isFinite(v.duration) && v.duration > 0)
@@ -102,13 +124,21 @@ export function Player({
       });
     };
     const fail = () => {
-      if (alive) {
+      if (alive && !failed) {
+        failed = true;
+        clearTimeout(connectionTimer);
+        observe(source, 'play', 0, false);
+        failure.current(v.currentTime || initialStart.current);
         setBusy(false);
         setVisible(true);
         setError('视频无法播放，请尝试其他线路或重试。');
       }
     };
-    connectionTimer = setTimeout(fail, 30000);
+    connectionTimer = setTimeout(() => {
+      if (!ready.current || !v.paused) fail();
+    }, 10000);
+    v.addEventListener('playing', playing);
+    v.addEventListener('waiting', waiting);
     v.addEventListener('loadedmetadata', metadata);
     v.addEventListener('error', fail);
     if (
@@ -147,6 +177,8 @@ export function Player({
     } else v.src = episode.url;
     return () => {
       alive = false;
+      v.removeEventListener('playing', playing);
+      v.removeEventListener('waiting', waiting);
       clearTimeout(connectionTimer);
       if (ready.current && Number.isFinite(v.currentTime))
         onProgress(v.currentTime, Number.isFinite(v.duration) ? v.duration : 0);
@@ -160,7 +192,7 @@ export function Player({
     };
     // Source changes restart playback; time/progress updates must not recreate the player.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episode.id, episode.url, revision]);
+  }, [episode.id, episode.url, revision, source.id]);
   useEffect(() => {
     if (video.current) video.current.playbackRate = rate;
   }, [rate]);

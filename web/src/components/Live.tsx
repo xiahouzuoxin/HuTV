@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play, Radio, RefreshCw, Search } from 'lucide-react';
 import type { Channel, Episode, HistoryEntry, Movie, Settings, Source } from '../../shared/types';
-import { fetchText } from '../lib/api';
-import { parseLive } from '../lib/model';
+import { concurrent } from '../lib/api';
+import { liveList, score } from '../lib/sourceData';
+import { stations, type Station, type Route } from '../lib/stations';
 import { Player } from './Player';
 
 interface Props {
@@ -48,7 +49,12 @@ export function Live({
   manage,
 }: Props) {
   const source = sources.find((s) => s.id === sourceId);
-  const [channels, setChannels] = useState<Channel[]>([]);
+  const [aggregate, setAggregate] = useState(settings.combineLive !== false);
+  const [routes, setRoutes] = useState<Route[]>([]);
+  const channels = useMemo(() => stations(routes), [routes]);
+  const [manual, setManual] = useState(false);
+  const failed = useRef(new Set<string>());
+  const lastRefresh = useRef(0);
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -60,24 +66,39 @@ export function Live({
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    setChannels([]);
-    fetchText(source.url, controller.signal, source.requestMode)
-      .then((text) => {
-        if (controller.signal.aborted) return;
-        const rows = parseLive(text, source.url);
-        if (!rows.length) throw Error('此列表没有浏览器可用的频道');
-        setChannels(rows);
-        setGroup((old) => (rows.some((c) => c.group === old) ? old : null));
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted)
-          setError(e instanceof Error ? e.message : '无法读取频道列表');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    setRoutes([]);
+    const force = lastRefresh.current !== refresh;
+    lastRefresh.current = refresh;
+    const results = new Map<string, Route[]>();
+    const selected = aggregate ? sources : [source];
+    void concurrent(
+      selected,
+      Math.min(settings.concurrency, 3),
+      controller.signal,
+      async (item) => {
+        try {
+          const rows = await liveList(item, controller.signal, force);
+          if (controller.signal.aborted) return;
+          results.set(
+            item.id,
+            rows.map((channel) => ({ channel, source: item }))
+          );
+          setRoutes(selected.flatMap((s) => results.get(s.id) ?? []));
+          setLoading(false);
+        } catch {
+          /* Show other working lists when a provider is unavailable. */
+        }
+      }
+    ).then(() => {
+      if (controller.signal.aborted) return;
+      if (!results.size) setError('没有可用的频道，请重试或切换订阅');
+      setGroup((old) =>
+        [...results.values()].some((list) => list.some((r) => r.channel.group === old)) ? old : null
+      );
+      setLoading(false);
+    });
     return () => controller.abort();
-  }, [source, refresh]);
+  }, [aggregate, source, sources, refresh, settings.concurrency]);
 
   const groups = useMemo(() => [...new Set(channels.map((c) => c.group))], [channels]);
   const matches = useMemo(() => {
@@ -86,18 +107,44 @@ export function Live({
       (c) => (!group || group === c.group) && c.name.toLowerCase().includes(term)
     );
   }, [channels, group, query]);
-  const recent = useMemo(() => {
-    const byUrl = new Map(channels.map((c) => [c.url, c]));
-    return history
-      .filter((h) => h.live && h.source.id === sourceId)
-      .flatMap((h) => byUrl.get(h.movie.id) ?? [])
-      .slice(0, 8);
-  }, [channels, history, sourceId]);
-  const current = active?.source.id === sourceId ? active.episode?.url : undefined;
+  const byUrl = useMemo(() => {
+    const map = new Map<string, Station>();
+    for (const c of channels) for (const r of c.routes) map.set(r.channel.url, c);
+    return map;
+  }, [channels]);
+  const recent = useMemo(
+    () =>
+      [...new Set(history.filter((h) => h.live).flatMap((h) => byUrl.get(h.movie.id) ?? []))].slice(
+        0,
+        8
+      ),
+    [history, byUrl]
+  );
+  const station = byUrl.get(active?.episode?.url ?? '');
+  const current = station?.url;
   const index = matches.findIndex((c) => c.url === current);
   const lead = recent[0] ?? channels[0];
-  const play = (c: Channel) => {
-    if (source) onPlay(c, source);
+  const ordered = (c: Station) => {
+    if (settings.smartSources === false) return c.routes;
+    const last = history.find((h) => h.live && byUrl.get(h.movie.id) === c)?.movie.id;
+    return [...c.routes].sort(
+      (a, b) =>
+        Number(b.channel.url === last) - Number(a.channel.url === last) ||
+        score(b.source) - score(a.source)
+    );
+  };
+  const play = (c: Station) => {
+    failed.current.clear();
+    setManual(false);
+    const best = ordered(c)[0];
+    onPlay(best.channel, best.source);
+  };
+  const fallback = () => {
+    if (manual || settings.failover === false || !station || !active?.episode) return;
+    failed.current.add(active.episode.url);
+    if (failed.current.size >= 3) return;
+    const next = ordered(station).find((r) => !failed.current.has(r.channel.url));
+    if (next) onPlay(next.channel, next.source);
   };
   const step = (direction: number) => {
     const n = matches.length;
@@ -125,13 +172,15 @@ export function Live({
           <>
             <select
               aria-label="选择直播源"
-              value={sourceId}
+              value={aggregate ? '' : sourceId}
               onChange={(e) => {
                 setGroup(null);
                 setQuery('');
-                changeSource(e.target.value);
+                setAggregate(!e.target.value);
+                if (e.target.value) changeSource(e.target.value);
               }}
             >
+              <option value="">全部直播源</option>
               {sources.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -153,6 +202,8 @@ export function Live({
         <div className="live-stage">
           {active?.episode ? (
             <Player
+              source={active.source}
+              onFailure={fallback}
               movie={active.movie}
               episode={active.episode}
               settings={{ ...settings, autoNext: false, rate: 1 }}
@@ -194,6 +245,31 @@ export function Live({
                 下一台
                 <ChevronRight size={18} />
               </button>
+            </div>
+          )}
+          {station && station.routes.length > 1 && (
+            <div className="tabs editions">
+              <button
+                className={!manual ? 'active' : ''}
+                onClick={() => {
+                  setManual(false);
+                  failed.current.clear();
+                }}
+              >
+                自动选线
+              </button>
+              {station.routes.map((r, i) => (
+                <button
+                  key={r.channel.url}
+                  className={active?.episode?.url === r.channel.url ? 'active' : ''}
+                  onClick={() => {
+                    setManual(true);
+                    onPlay(r.channel, r.source);
+                  }}
+                >
+                  {i + 1} · {r.source.name}
+                </button>
+              ))}
             </div>
           )}
           {recent.length > 0 && (
@@ -271,7 +347,10 @@ export function Live({
                     <Logo channel={c} />
                     <span>
                       <strong>{c.name}</strong>
-                      <small>{c.group}</small>
+                      <small>
+                        {c.group}
+                        {c.routes.length > 1 ? ' · ' + c.routes.length + ' 条线路' : ''}
+                      </small>
                     </span>
                     {i === index ? <b>当前</b> : <Play size={15} fill="currentColor" />}
                   </button>

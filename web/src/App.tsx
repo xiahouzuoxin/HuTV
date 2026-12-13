@@ -1,3 +1,14 @@
+import { DirectoryPanel } from './components/DirectoryPanel';
+import { useDirectory } from './lib/useDirectory';
+import {
+  batches,
+  ranked,
+  mergeSources,
+  searchItems,
+  resetSourceData,
+  clearSourceCache,
+  score,
+} from './lib/sourceData';
 import { Live } from './components/Live';
 import { Episodes } from './components/Episodes';
 import { matchEpisode, groupTitles, mediaKind, titleKey, type Edition } from './lib/catalog';
@@ -41,7 +52,7 @@ import type {
   HistoryEntry,
 } from '../shared/types';
 import { defaults } from '../shared/defaults';
-import { cms, concurrent } from './lib/api';
+import { cms } from './lib/api';
 import { loadLibrary, saveLibrary, initialLibrary, validateLibrary } from './lib/store';
 import { recordKey, sourceKey, time } from './lib/model';
 import { Card } from './components/Card';
@@ -133,10 +144,36 @@ export default function App() {
     [dragged, setDragged] = useState<string | null>(null),
     [mobileNav, setMobileNav] = useState(false);
   const [liveSource, setLiveSource] = useState('live-0');
+  const directory = useDirectory(hydrated, library.settings.publicDirectory !== false);
+  const combined = useMemo(
+    () =>
+      mergeSources(
+        library.sources,
+        library.settings.publicDirectory === false ? [] : directory.data?.sources ?? [],
+        library.settings.excludedPublic ?? []
+      ),
+    [
+      library.sources,
+      library.settings.publicDirectory,
+      library.settings.excludedPublic,
+      directory.data,
+    ]
+  );
+  const [scope, setScope] = useState<'auto' | 'all' | 'refresh'>('auto');
+  const [more, setMore] = useState(false);
+  const [manual, setManual] = useState(false);
+  const tried = useRef(new Set<string>());
   const [showRecent, setShowRecent] = useState(false);
-  const source = library.sources.find((s) => s.id === selectedSource),
-    enabledCMS = library.sources.filter((s) => s.enabled && s.kind !== 'live'),
-    enabledLive = library.sources.filter((s) => s.enabled && s.kind === 'live');
+  const source = combined.find((s) => s.id === selectedSource);
+  const enabledCMS = useMemo(
+    () => combined.filter((s) => s.enabled && s.kind === 'cms'),
+    [combined]
+  );
+  const enabledLive = useMemo(
+    () => combined.filter((s) => s.enabled && s.kind === 'live'),
+    [combined]
+  );
+  const smart = library.settings.smartSources !== false;
   useEffect(() => {
     let alive = true;
     loadLibrary()
@@ -173,11 +210,11 @@ export default function App() {
       setCategory('');
       setPage(1);
     }
-  }, [library.sources]);
+  }, [combined]);
   useEffect(() => {
     if (enabledLive.length && !enabledLive.some((s) => s.id === liveSource))
       setLiveSource(enabledLive[0].id);
-  }, [library.sources]);
+  }, [combined]);
   const lookup = useRef<AbortController | null>(null);
   const scroll = useRef(0);
   const closeDetail = () => {
@@ -185,6 +222,8 @@ export default function App() {
     detailController.current?.abort();
     setPending(null);
     setEditions([]);
+    setManual(false);
+    tried.current = new Set();
     setDetail(null);
     setDetailError('');
     setDetailLoading(false);
@@ -253,39 +292,57 @@ export default function App() {
     searchController.current = c;
     setSearching(true);
 
-    const sources = library.sources.filter((s) => s.enabled && s.kind !== 'live');
+    const all = scope !== 'auto' || !smart;
+    const sources = ranked(enabledCMS, !all);
+    setMore(false);
+    let hits = 0;
     setResults(sources.map((source) => ({ source, items: [], status: 'loading' })));
-    concurrent(sources, library.settings.concurrency, c.signal, async (source) => {
-      try {
-        const response = await cms(source, 'search', { wd: keyword }, c.signal);
-        if (!c.signal.aborted)
-          setResults((old) =>
-            old.map((r) =>
-              r.source.id === source.id ? { source, items: response.items, status: 'done' } : r
-            )
+    batches(
+      sources,
+      library.settings.concurrency,
+      c.signal,
+      async (source) => {
+        try {
+          const items = await searchItems(
+            source,
+            keyword,
+            c.signal,
+            scope === 'refresh' ? 'refresh' : 'search'
           );
-      } catch (e) {
-        if (!c.signal.aborted)
-          setResults((old) =>
-            old.map((r) =>
-              r.source.id === source.id
-                ? { source, items: [], status: 'error', error: message(e) }
-                : r
-            )
-          );
-      }
-    }).finally(() => {
-      if (!c.signal.aborted) setSearching(false);
+          if (items.length) hits++;
+          if (!c.signal.aborted)
+            setResults((old) =>
+              old.map((r) => (r.source.id === source.id ? { source, items, status: 'done' } : r))
+            );
+        } catch (e) {
+          if (!c.signal.aborted)
+            setResults((old) =>
+              old.map((r) =>
+                r.source.id === source.id
+                  ? { source, items: [], status: 'error', error: message(e) }
+                  : r
+              )
+            );
+        }
+      },
+      () => hits >= 2,
+      all
+    ).then((used) => {
+      if (c.signal.aborted) return;
+      setResults((old) => old.filter((r) => r.status !== 'loading'));
+      setMore(used < enabledCMS.length);
+      setSearching(false);
     });
     return () => c.abort();
   }, [keyword, searchRun, view, hydrated]);
-  const search = (text: string) => {
+  const search = (text: string, all = false) => {
     const k = text.trim().slice(0, 100);
     if (!k) return;
     setShowRecent(false);
     navigate('search');
     setQuery(k);
     setKeyword(k);
+    setScope(all ? 'all' : 'auto');
     setSearchRun((n) => n + 1);
     setLibrary((old) => ({
       ...old,
@@ -300,6 +357,8 @@ export default function App() {
     switching = false,
     fromShelf = false
   ) => {
+    setManual(switching);
+    tried.current = new Set();
     const previous =
       switching && (!detail?.movie.year || !movie.year || detail.movie.year === movie.year)
         ? detail?.episode
@@ -376,29 +435,36 @@ export default function App() {
       void openMovie(recent.movie, recent.source, undefined, false, true);
     }
     let failed = 0;
-    await concurrent(enabledCMS, library.settings.concurrency, c.signal, async (source) => {
-      try {
-        const { items } = await cms(source, 'search', { wd: pick.title }, c.signal);
-        if (c.signal.aborted) return;
-        const first = !matches.length;
-        for (const movie of items) {
-          if (matches.some((m) => m.source.id === source.id && m.movie.id === movie.id)) continue;
-          if (titleKey(movie.title) !== titleKey(pick.title)) continue;
-          if (mediaKind(movie) && mediaKind(movie) !== mediaKind(pick)) continue;
-          matches.push({ movie, source });
+    const used = await batches(
+      ranked(enabledCMS, smart),
+      library.settings.concurrency,
+      c.signal,
+      async (source) => {
+        try {
+          const items = await searchItems(source, pick.title, c.signal);
+          if (c.signal.aborted) return;
+          const first = !matches.length;
+          for (const movie of items) {
+            if (matches.some((m) => m.source.id === source.id && m.movie.id === movie.id)) continue;
+            if (titleKey(movie.title) !== titleKey(pick.title)) continue;
+            if (mediaKind(movie) && mediaKind(movie) !== mediaKind(pick)) continue;
+            matches.push({ movie, source });
+          }
+          setEditions([...matches]);
+          if (first && matches.length)
+            void openMovie(matches[0].movie, source, undefined, false, true);
+        } catch {
+          failed++;
         }
-        setEditions([...matches]);
-        if (first && matches.length)
-          void openMovie(matches[0].movie, source, undefined, false, true);
-      } catch {
-        failed++;
-      }
-    });
+      },
+      () => matches.length >= 2,
+      !smart
+    );
     if (!c.signal.aborted && !matches.length)
       setDetailError(
         !enabledCMS.length
           ? '尚未启用点播源'
-          : failed === enabledCMS.length
+          : failed === used
           ? '暂时无法连接片源'
           : '没有找到同名影片，可搜索其他译名或版本'
       );
@@ -416,13 +482,16 @@ export default function App() {
     const c = new AbortController();
     const matches: Edition[] = [{ movie: anchor, source: detail!.source }];
     setEditions([...matches]);
-    void concurrent(
-      enabledCMS.filter((s) => s.id !== detail!.source.id),
+    void batches(
+      ranked(
+        enabledCMS.filter((s) => s.id !== detail!.source.id),
+        smart
+      ),
       library.settings.concurrency,
       c.signal,
       async (source) => {
         try {
-          const { items } = await cms(source, 'search', { wd: anchor.title }, c.signal);
+          const items = await searchItems(source, anchor.title, c.signal);
           if (c.signal.aborted) return;
           for (const movie of items) {
             if (
@@ -436,12 +505,15 @@ export default function App() {
         } catch {
           /* A failed alternate must not interrupt the current stream. */
         }
-      }
+      },
+      () => matches.length >= 3,
+      !smart
     );
     return () => c.abort();
   }, [!!anchor, view]);
   const openingKey = detail ? recordKey(detail.source, detail.movie) : '';
   const chooseEpisode = (episode: Episode, start = 0) => {
+    tried.current = new Set();
     if (!detail?.episode) window.scrollTo(0, 0);
     setDetail((old) =>
       old
@@ -492,7 +564,7 @@ export default function App() {
       episodes: [{ id: channel.id, name: channel.name, url: channel.url, line: channel.group }],
     };
     if (view !== 'live') navigate('live');
-    if (enabledLive.some((item) => item.id === s.id)) setLiveSource(s.id);
+    if (view !== 'live' && enabledLive.some((item) => item.id === s.id)) setLiveSource(s.id);
     setDetail({ movie, source: s, episode: movie.episodes[0], start: 0, live: true });
     setDetailError('');
     setDetailLoading(false);
@@ -529,6 +601,64 @@ export default function App() {
           group.some((x) => x.movie.id === detail.movie.id && x.source.id === detail.source.id)
         ) ?? editions
       : editions;
+  const fallback = async (position: number) => {
+    if (!detail?.episode || manual || library.settings.failover === false) return;
+    const seen = tried.current;
+    const current = detail.episode;
+    seen.add(current.url);
+    if (seen.size >= 3) return;
+    const controller = detailController.current;
+    const signal = controller?.signal;
+    const start = position || detail.start;
+    function switchTo(movie: Movie, source: Source, episode: Episode) {
+      if (signal?.aborted || tried.current !== seen || !seen.has(current.url)) return;
+      setDetail((old) => (old === detail ? { movie, source, episode, start } : old));
+      setLine(episode.line);
+      notify('已自动切换至 ' + source.name + ' · ' + episode.line);
+    }
+    const alt = matchEpisode(
+      detail.movie.episodes.filter((e) => !seen.has(e.url)),
+      current,
+      false
+    );
+    if (alt) {
+      switchTo(detail.movie, detail.source, alt);
+      return;
+    }
+    const options = versions.filter(
+      (x) =>
+        x.source.id !== detail.source.id &&
+        x.movie.year === detail.movie.year &&
+        titleKey(x.movie.title) === titleKey(detail.movie.title)
+    );
+    for (const { source, movie } of options
+      .sort((a, b) => score(b.source) - score(a.source))
+      .slice(0, 3)) {
+      if (signal?.aborted || tried.current !== seen || !seen.has(current.url)) return;
+      const known = movie.episodes.filter((ep) => matchEpisode([ep], current, false));
+      if (known.length && known.every((ep) => seen.has(ep.url))) continue;
+      try {
+        const fresh = (await cms(source, 'detail', { ids: movie.id }, signal)).items[0];
+        if (
+          !fresh ||
+          titleKey(fresh.title) !== titleKey(detail.movie.title) ||
+          fresh.year !== detail.movie.year
+        )
+          continue;
+        const ep = matchEpisode(
+          fresh.episodes.filter((e) => !seen.has(e.url)),
+          current,
+          detail.movie.episodes.length === 1
+        );
+        if (ep) {
+          switchTo(fresh, source, ep);
+          return;
+        }
+      } catch {
+        /* Try the next matching edition. */
+      }
+    }
+  };
   const resume = library.history.find(
     (h) => h.id === openingKey && h.position > 0 && (!h.duration || h.position < h.duration - 5)
   );
@@ -714,7 +844,7 @@ export default function App() {
                   <button
                     className="button primary"
                     onClick={() =>
-                      enabledCMS.length ? search(pending.title) : navigate('sources')
+                      enabledCMS.length ? search(pending.title, true) : navigate('sources')
                     }
                   >
                     {enabledCMS.length ? '搜索更多版本' : '管理片源'}
@@ -733,6 +863,8 @@ export default function App() {
               </button>
               {detail.episode && (
                 <Player
+                  source={detail.source}
+                  onFailure={fallback}
                   movie={detail.movie}
                   episode={detail.episode}
                   settings={{
@@ -777,6 +909,18 @@ export default function App() {
               {!detail.live && versions.length > 0 && (
                 <div className="tabs editions" aria-label="播放版本">
                   <span>{versions.length > 1 ? '切换订阅' : '当前订阅'}</span>
+                  {library.settings.failover !== false && (
+                    <button
+                      className={manual ? '' : 'active'}
+                      aria-pressed={!manual}
+                      onClick={() => {
+                        setManual(false);
+                        tried.current = new Set();
+                      }}
+                    >
+                      自动换线
+                    </button>
+                  )}
                   {versions.map(({ source, movie }) => (
                     <button
                       key={source.id + '|' + movie.id}
@@ -875,7 +1019,7 @@ export default function App() {
                         {!detail.live && (
                           <button
                             className="button ghost same-name"
-                            onClick={() => search(detail.movie.title)}
+                            onClick={() => search(detail.movie.title, true)}
                           >
                             <Search size={16} />
                             更多版本
@@ -897,6 +1041,8 @@ export default function App() {
                               key={l}
                               className={line === l ? 'active' : ''}
                               onClick={() => {
+                                setManual(true);
+                                tried.current = new Set();
                                 if (!detail.episode) {
                                   setLine(l);
                                   return;
@@ -1133,9 +1279,15 @@ export default function App() {
                     停止搜索
                   </button>
                 ) : (
-                  <button className="button ghost" onClick={() => setSearchRun((n) => n + 1)}>
+                  <button
+                    className="button ghost"
+                    onClick={() => {
+                      setScope(more ? 'all' : 'refresh');
+                      setSearchRun((n) => n + 1);
+                    }}
+                  >
                     <RefreshCw size={15} />
-                    重新搜索
+                    {more ? '搜索全部片源' : '重新搜索'}
                   </button>
                 )
               )}
@@ -1244,6 +1396,14 @@ export default function App() {
                   添加订阅
                 </button>
               )}
+              <DirectoryPanel
+                directory={directory}
+                settings={library.settings}
+                sources={combined.slice(library.sources.length)}
+                update={(patch) =>
+                  setLibrary((old) => ({ ...old, settings: { ...old.settings, ...patch } }))
+                }
+              />
               <div className="section-title">
                 <div className="segmented">
                   <button
@@ -1493,6 +1653,7 @@ export default function App() {
                             if (f.size > 5 * 1024 * 1024) throw Error('文件不能超过 5 MB');
                             const data = validateLibrary(JSON.parse(await f.text()));
                             if (confirm('用此备份替换现有本地数据？')) {
+                              void resetSourceData().catch(() => {});
                               setLibrary(data);
                               setCanPersist(true);
                               setStorageError('');
@@ -1512,6 +1673,7 @@ export default function App() {
                     <button
                       className="text-button"
                       onClick={() => {
+                        void clearSourceCache().catch(() => {});
                         setLibrary((old) => ({ ...old, searches: [] }));
                         notify('搜索历史已清空');
                       }}
@@ -1552,6 +1714,7 @@ export default function App() {
                       className="text-button danger"
                       onClick={() => {
                         if (confirm('确定删除全部本地数据并恢复初始设置？此操作不可撤销。')) {
+                          void resetSourceData().catch(() => {});
                           void clearDiscoveryCache().catch(() => {});
                           setLibrary(initialLibrary());
                           setCanPersist(true);

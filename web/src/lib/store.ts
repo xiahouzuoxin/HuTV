@@ -57,6 +57,11 @@ export function validateLibrary(raw: unknown): Library {
       };
     });
   const settings: Settings = { ...defaultSettings, ...d.settings };
+  for (const k of ['publicDirectory', 'smartSources', 'failover', 'combineLive'] as const)
+    settings[k] = settings[k] !== false;
+  settings.excludedPublic = Array.isArray(settings.excludedPublic)
+    ? settings.excludedPublic.filter((id) => typeof id === 'string').slice(0, 200)
+    : [];
   if (![2, 4, 6, 8].includes(settings.concurrency)) settings.concurrency = 4;
   if (![0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(settings.rate)) settings.rate = 1;
   settings.autoNext = typeof settings.autoNext === 'boolean' ? settings.autoNext : true;
@@ -99,14 +104,14 @@ export function validateLibrary(raw: unknown): Library {
                 return false;
               }
             }) &&
-            h.movie.episodes.some((e) => e.id === h.episodeId),
+            h.movie.episodes.some((e) => e.id === h.episodeId)
         )
         .slice(0, 200)
     : [];
   const openings = Object.fromEntries(
     Object.entries(d.openings ?? {}).filter(
-      ([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 86400,
-    ),
+      ([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 86400
+    )
   );
   return {
     sources,
