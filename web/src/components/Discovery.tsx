@@ -1,12 +1,82 @@
-import { useEffect, useState } from 'react';
-import { RefreshCw, Search, ExternalLink } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { RefreshCw, ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import type { Movie } from '../../shared/types';
 import { discoveryTags, type DiscoveryKind } from '../../shared/discovery';
 import { cacheFresh, readDiscovery, requestDiscovery } from '../lib/discovery';
 import { Card } from './Card';
-export function Discovery({ onSearch }: { onSearch: (title: string) => void }) {
-  const [kind, setKind] = useState<DiscoveryKind>('movie'),
-    [tag, setTag] = useState('热门'),
+type Open = (movie: Movie) => void;
+type Section = DiscoveryKind | 'home';
+export function Discovery({
+  onOpen,
+  section,
+  setSection,
+}: {
+  onOpen: Open;
+  section: Section;
+  setSection: (section: Section) => void;
+}) {
+  const [filter, setFilter] = useState('热门');
+  const home = section === 'home';
+  return (
+    <div className="discovery-content">
+      <nav className="catalog-nav">
+        {(['home', 'movie', 'tv'] as const).map((key, i) => (
+          <button
+            key={key}
+            aria-pressed={section === key}
+            onClick={() => {
+              setFilter('热门');
+              setSection(key);
+            }}
+          >
+            {['首页', '电影', '剧集'][i]}
+          </button>
+        ))}
+      </nav>
+      {!home && (
+        <div className="tabs discovery-tags" aria-label="推荐分类">
+          {discoveryTags[section].map((tag) => (
+            <button
+              key={tag}
+              className={filter === tag ? 'active' : ''}
+              aria-pressed={filter === tag}
+              onClick={() => setFilter(tag)}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      )}
+      {home ? (
+        <>
+          <Shelf kind="movie" tag="热门" onOpen={onOpen} featured rail />
+          <Shelf kind="tv" tag="热门" onOpen={onOpen} rail />
+          <Shelf kind="movie" tag="最新" onOpen={onOpen} rail />
+        </>
+      ) : (
+        <Shelf key={section + filter} kind={section} tag={filter} onOpen={onOpen} />
+      )}
+      <a className="provider" href="https://movie.douban.com/" target="_blank" rel="noreferrer">
+        推荐来自豆瓣 ↗
+      </a>
+    </div>
+  );
+}
+function Shelf({
+  kind,
+  tag,
+  onOpen,
+  featured,
+  rail,
+}: {
+  kind: DiscoveryKind;
+  tag: string;
+  onOpen: Open;
+  featured?: boolean;
+  rail?: boolean;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0),
     [items, setItems] = useState<Movie[]>([]),
     [loading, setLoading] = useState(false),
     [error, setError] = useState(''),
@@ -43,75 +113,72 @@ export function Discovery({ onSearch }: { onSearch: (title: string) => void }) {
     })();
     return () => controller.abort();
   }, [kind, tag, refresh]);
+  const pick = items[index] ?? items[0];
+  const label = tag + (kind === 'movie' ? '电影' : '剧集');
   return (
-    <div className="discovery-content">
-      <div className="discovery-toolbar">
-        <div className="segmented" aria-label="豆瓣推荐类型">
-          <button
-            className={kind === 'movie' ? 'active' : ''}
-            aria-pressed={kind === 'movie'}
-            onClick={() => {
-              setKind('movie');
-              setTag('热门');
-              setRefresh(0);
-            }}
-          >
-            电影
-          </button>
-          <button
-            className={kind === 'tv' ? 'active' : ''}
-            aria-pressed={kind === 'tv'}
-            onClick={() => {
-              setKind('tv');
-              setTag('热门');
-              setRefresh(0);
-            }}
-          >
-            剧集
-          </button>
-        </div>
-        <div className="discovery-status">
-          {updatedAt > 0 && (
-            <span>
-              更新于{' '}
-              {new Date(updatedAt).toLocaleDateString('zh-CN', {
-                month: 'numeric',
-                day: 'numeric',
-              })}
-            </span>
+    <section className="shelf">
+      {featured && pick && (
+        <div className="spotlight">
+          {pick.poster && (
+            <>
+              <img className="ambience" src={pick.poster} alt="" />
+              <img className="feature-art" src={pick.poster} alt="" />
+            </>
           )}
+          <div className="feature-copy">
+            <strong>今日精选　 /　 0{index + 1}</strong>
+            <h1>{pick.title}</h1>
+            <p>
+              {pick.rating && '★ ' + pick.rating.value.toFixed(1) + '　·　'}
+              {label}
+            </p>
+            <button className="feature-action" onClick={() => onOpen(pick)}>
+              <Play size={18} fill="currentColor" />
+              查看详情
+            </button>
+            <div className="dots">
+              {items.slice(0, 5).map((m, i) => (
+                <button
+                  key={m.id}
+                  aria-label={'精选 ' + m.title}
+                  aria-pressed={i === index}
+                  onClick={() => setIndex(i)}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="section-title">
+        <h2>{label}</h2>
+        <div className="discovery-status">
+          {updatedAt > 0 && <span>{new Date(updatedAt).toLocaleDateString('zh-CN')} 更新</span>}
           <button
             className="icon-button"
-            aria-label="刷新豆瓣推荐"
+            aria-label={rail ? '刷新' + label : '刷新豆瓣推荐'}
             disabled={loading}
-            onClick={() => setRefresh((n) => n + 1)}
-          >
-            <RefreshCw size={17} className={loading ? 'spinning' : ''} />
-          </button>
-        </div>
-      </div>
-      <div className="tabs discovery-tags" aria-label="推荐分类">
-        {discoveryTags[kind].map((t) => (
-          <button
-            key={t}
-            className={tag === t ? 'active' : ''}
-            aria-pressed={tag === t}
             onClick={() => {
-              setTag(t);
-              setRefresh(0);
+              setIndex(0);
+              setRefresh((n) => n + 1);
             }}
           >
-            {t}
+            <RefreshCw size={16} className={loading ? 'spinning' : ''} />
           </button>
-        ))}
-      </div>
-      <div className="discovery-caption">
-        <Search size={14} />
-        <span>点击影片，在你的点播订阅中搜索播放</span>
-        <a href="https://movie.douban.com/" target="_blank" rel="noreferrer">
-          来自豆瓣
-          <ExternalLink size={12} />
-        </a>
+          {rail &&
+            [-1, 1].map((d) => (
+              <button
+                key={d}
+                className="icon-button"
+                aria-label={label + (d < 0 ? '向左' : '向右')}
+                onClick={() => {
+                  const el = row.current;
+                  if (el) el.scrollBy({ left: d * el.clientWidth * 0.9, behavior: 'smooth' });
+                }}
+              >
+                {d < 0 ? <ChevronLeft size={20} /> : <ChevronRight size={20} />}
+              </button>
+            ))}
+        </div>
       </div>
       {error && (
         <div className="state-error" role="alert">
@@ -131,22 +198,17 @@ export function Discovery({ onSearch }: { onSearch: (title: string) => void }) {
           ))}
         </div>
       ) : items.length > 0 ? (
-        <div className="movie-grid">
+        <div ref={row} className={rail ? 'poster-rail' : 'movie-grid'}>
           {items.map((movie) => (
-            <Card
-              key={movie.id}
-              movie={movie}
-              onClick={() => onSearch(movie.title)}
-              foot="搜索片源"
-            />
+            <Card key={movie.id} movie={movie} onClick={() => onOpen(movie)} />
           ))}
         </div>
       ) : !error ? (
         <div className="empty-state">
           <h3>这个分类暂时没有推荐</h3>
-          <p>试试其他分类，或浏览你的点播订阅。</p>
+          <p>试试其他分类。</p>
         </div>
       ) : null}
-    </div>
+    </section>
   );
 }
