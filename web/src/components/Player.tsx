@@ -25,9 +25,10 @@ interface Props {
   start: number;
   opening: number;
   onProgress: (position: number, duration: number) => void;
-  onEpisode: (episode: Episode) => void;
-  onOpening: (value: number) => void;
-  onReload: () => Promise<void>;
+  live?: { step: (direction: number) => void; canStep: boolean };
+  onEpisode?: (episode: Episode) => void;
+  onOpening?: (value: number) => void;
+  onReload?: () => Promise<void>;
 }
 export function Player({
   movie,
@@ -36,6 +37,7 @@ export function Player({
   start,
   opening,
   onProgress,
+  live,
   onEpisode,
   onOpening,
   onReload,
@@ -73,6 +75,7 @@ export function Player({
     const v = video.current!;
     ready.current = false;
     lastSave.current = 0;
+    setVisible(true);
     setPosition(0);
     setDuration(0);
     setError('');
@@ -87,7 +90,7 @@ export function Player({
       clearTimeout(connectionTimer);
       ready.current = true;
       setDuration(Number.isFinite(v.duration) ? v.duration : 0);
-      if (Number.isFinite(v.duration) && v.duration > 0)
+      if (!live && Number.isFinite(v.duration) && v.duration > 0)
         v.currentTime = Math.min(initialStart.current, Math.max(0, v.duration - 1));
       v.playbackRate = rate;
       v.play().catch(() => {
@@ -229,7 +232,7 @@ export function Player({
     const e = line[index + offset];
     if (e) {
       save();
-      onEpisode(e);
+      onEpisode?.(e);
     }
   };
   useEffect(() => {
@@ -239,13 +242,26 @@ export function Player({
         e.altKey ||
         e.metaKey ||
         e.ctrlKey ||
-        /INPUT|TEXTAREA|SELECT|BUTTON|A/.test((e.target as HTMLElement)?.tagName) ||
+        /^(INPUT|TEXTAREA|SELECT|A)$/.test((e.target as HTMLElement)?.tagName) ||
+        ((e.target as HTMLElement)?.tagName === 'BUTTON' &&
+          !(
+            live &&
+            (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+            (e.target as HTMLElement).closest('.live-page')
+          )) ||
         (e.target as HTMLElement)?.isContentEditable
       )
         return;
       if (e.code === 'Space') {
         e.preventDefault();
         toggle();
+      }
+      if (live) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (live.canStep) live.step(e.key === 'ArrowDown' ? 1 : -1);
+        }
+        return;
       }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
@@ -291,7 +307,9 @@ export function Player({
   return (
     <div
       ref={box}
-      className={`player ${fullscreenMode === 'element' || fullscreenMode === 'viewport' ? 'fullscreen' : ''}`}
+      className={`player ${
+        fullscreenMode === 'element' || fullscreenMode === 'viewport' ? 'fullscreen' : ''
+      }`}
       data-fullscreen={fullscreenMode}
       onPointerMove={(event) => {
         if (event.pointerType === 'mouse' && !locked) {
@@ -382,9 +400,7 @@ export function Player({
           >
             <span>
               {movie.title}
-              <small>
-                {episode.line} · {episode.name}
-              </small>
+              <small>{live ? '直播 · ' + episode.line : episode.line + ' · ' + episode.name}</small>
               {fullscreenMode === 'viewport' && (
                 <small>当前浏览器仅支持页面内放大，地址栏由浏览器控制</small>
               )}
@@ -397,7 +413,7 @@ export function Player({
                 save();
                 setReloading(true);
                 try {
-                  await onReload();
+                  await onReload?.();
                   setRevision((x) => x + 1);
                 } catch (e) {
                   setError(e instanceof Error ? e.message : '重新加载失败');
@@ -409,7 +425,7 @@ export function Player({
               <RefreshCw size={19} className={reloading ? 'spinning' : ''} />
             </button>
           </div>
-          {!error && !busy && (
+          {!live && !error && !busy && (
             <div
               className="center-controls"
               onClick={(e) => e.stopPropagation()}
@@ -436,67 +452,90 @@ export function Player({
             onDoubleClick={(e) => e.stopPropagation()}
           >
             <div className="player-options">
-              <button
-                title="点击记录当前时间，右键清除"
-                onClick={() => onOpening(position)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  onOpening(0);
-                }}
-              >
-                {opening ? time(opening) : '起播'}
-              </button>
-              <select
-                aria-label="播放速度"
-                value={rate}
-                onChange={(e) => setRate(Number(e.target.value))}
-              >
-                {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
-                  <option key={r} value={r}>
-                    {r}×
-                  </option>
-                ))}
-              </select>
+              {!live && onOpening && (
+                <>
+                  {' '}
+                  <button
+                    title="点击记录当前时间，右键清除"
+                    onClick={() => onOpening(position)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      onOpening(0);
+                    }}
+                  >
+                    {opening ? time(opening) : '起播'}
+                  </button>
+                  <select
+                    aria-label="播放速度"
+                    value={rate}
+                    onChange={(e) => setRate(Number(e.target.value))}
+                  >
+                    {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
+                      <option key={r} value={r}>
+                        {r}×
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
               <button aria-label={muted ? '取消静音' : '静音'} onClick={() => setMuted(!muted)}>
                 {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
               </button>
             </div>
             <div className="transport">
-              <button aria-label="上一集" disabled={index <= 0} onClick={() => move(-1)}>
+              <button
+                aria-label={live ? '上一个频道' : '上一集'}
+                disabled={live ? !live.canStep : index <= 0}
+                onClick={() => (live ? live.step(-1) : move(-1))}
+              >
                 <SkipBack size={19} />
               </button>
               <button aria-label={paused ? '开始播放' : '暂停播放'} onClick={toggle}>
                 {paused ? <Play size={21} fill="currentColor" /> : <Pause size={21} />}
               </button>
-              <button aria-label="下一集" disabled={!line[index + 1]} onClick={() => move(1)}>
+              <button
+                aria-label={live ? '下一个频道' : '下一集'}
+                disabled={live ? !live.canStep : !line[index + 1]}
+                onClick={() => (live ? live.step(1) : move(1))}
+              >
                 <SkipForward size={19} />
               </button>
-              <span>
-                {time(scrub ?? position)}
-                <small className="mobile-total"> / {time(duration)}</small>
-              </span>
-              <input
-                aria-label="播放进度"
-                type="range"
-                min="0"
-                max={duration || 1}
-                step="0.1"
-                disabled={!duration}
-                value={scrub ?? Math.min(position, duration || 1)}
-                style={{
-                  background: `linear-gradient(to right,#48d4bc ${((scrub ?? position) / (duration || 1)) * 100}%,#ffffff70 0%,#ffffff70 ${(buffered / (duration || 1)) * 100}%,#ffffff30 0%)`,
-                }}
-                onChange={(e) => setScrub(Number(e.target.value))}
-                onPointerUp={(e) => {
-                  seek(Number(e.currentTarget.value));
-                  setScrub(null);
-                }}
-                onKeyUp={(e) => {
-                  seek(Number(e.currentTarget.value));
-                  setScrub(null);
-                }}
-              />
-              <span>{time(duration)}</span>
+              {live ? (
+                <span className="live-badge">直播</span>
+              ) : (
+                <>
+                  <span>
+                    {time(scrub ?? position)}
+                    <small className="mobile-total"> / {time(duration)}</small>
+                  </span>
+                  <input
+                    aria-label="播放进度"
+                    type="range"
+                    min="0"
+                    max={duration || 1}
+                    step="0.1"
+                    disabled={!duration}
+                    value={scrub ?? Math.min(position, duration || 1)}
+                    style={{
+                      background: `linear-gradient(to right,#48d4bc ${
+                        ((scrub ?? position) / (duration || 1)) * 100
+                      }%,#ffffff70 0%,#ffffff70 ${
+                        (buffered / (duration || 1)) * 100
+                      }%,#ffffff30 0%)`,
+                    }}
+                    onChange={(e) => setScrub(Number(e.target.value))}
+                    onPointerUp={(e) => {
+                      seek(Number(e.currentTarget.value));
+                      setScrub(null);
+                    }}
+                    onKeyUp={(e) => {
+                      seek(Number(e.currentTarget.value));
+                      setScrub(null);
+                    }}
+                  />
+                  <span>{time(duration)}</span>
+                </>
+              )}
               <button aria-label={full ? '退出全屏' : '全屏播放'} onClick={fullscreen}>
                 {full ? <Minimize size={20} /> : <Maximize size={20} />}
               </button>
