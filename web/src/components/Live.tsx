@@ -7,6 +7,7 @@ import { stations, type Station, type Route } from '../lib/stations';
 import { Player } from './Player';
 
 interface Props {
+  browseSingle: boolean;
   sources: Source[];
   sourceId: string;
   changeSource: (id: string) => void;
@@ -38,6 +39,7 @@ function Logo({ channel }: { channel: Channel }) {
 }
 
 export function Live({
+  browseSingle,
   sources,
   sourceId,
   changeSource,
@@ -49,7 +51,7 @@ export function Live({
   manage,
 }: Props) {
   const source = sources.find((s) => s.id === sourceId);
-  const [aggregate, setAggregate] = useState(settings.combineLive !== false);
+  const [aggregate, setAggregate] = useState(!browseSingle && settings.combineLive !== false);
   const [routes, setRoutes] = useState<Route[]>([]);
   const channels = useMemo(() => stations(routes), [routes]);
   const [manual, setManual] = useState(false);
@@ -91,7 +93,7 @@ export function Live({
       }
     ).then(() => {
       if (controller.signal.aborted) return;
-      if (!results.size) setError('没有可用的频道，请重试或切换订阅');
+      if (!results.size) setError('频道暂时无法加载，请稍后重试');
       setGroup((old) =>
         [...results.values()].some((list) => list.some((r) => r.channel.group === old)) ? old : null
       );
@@ -170,23 +172,25 @@ export function Live({
         <h1>在线直播</h1>
         {sources.length > 0 && (
           <>
-            <select
-              aria-label="选择直播源"
-              value={aggregate ? '' : sourceId}
-              onChange={(e) => {
-                setGroup(null);
-                setQuery('');
-                setAggregate(!e.target.value);
-                if (e.target.value) changeSource(e.target.value);
-              }}
-            >
-              <option value="">全部直播源</option>
-              {sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            {!aggregate && (
+              <select
+                aria-label="选择直播源"
+                value={aggregate ? '' : sourceId}
+                onChange={(e) => {
+                  setGroup(null);
+                  setQuery('');
+                  setAggregate(!e.target.value);
+                  if (e.target.value) changeSource(e.target.value);
+                }}
+              >
+                <option value="">全部直播源</option>
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               className="icon-button"
               aria-label="刷新频道"
@@ -233,9 +237,7 @@ export function Live({
             <div className="now-playing">
               <div aria-live="polite">
                 <strong>{active.movie.title}</strong>
-                <small>
-                  {active.movie.category} · {active.source.name}
-                </small>
+                <small>{active.movie.category}</small>
               </div>
               <button disabled={!canStep} onClick={() => step(-1)}>
                 <ChevronLeft size={18} />
@@ -248,29 +250,40 @@ export function Live({
             </div>
           )}
           {station && station.routes.length > 1 && (
-            <div className="tabs editions">
-              <button
-                className={!manual ? 'active' : ''}
-                onClick={() => {
-                  setManual(false);
-                  failed.current.clear();
-                }}
-              >
-                自动选线
-              </button>
-              {station.routes.map((r, i) => (
+            <details key={station.id} className="playback-options">
+              <summary>
+                播放选项{' '}
+                <small>
+                  {manual ? '手动选线' : settings.failover !== false ? '自动换线' : '切换线路'}
+                </small>
+                <ChevronRight size={15} />
+              </summary>
+              <div className="tabs editions">
                 <button
-                  key={r.channel.url}
-                  className={active?.episode?.url === r.channel.url ? 'active' : ''}
+                  aria-pressed={!manual}
+                  className={!manual ? 'active' : ''}
                   onClick={() => {
-                    setManual(true);
-                    onPlay(r.channel, r.source);
+                    setManual(false);
+                    failed.current.clear();
                   }}
                 >
-                  {i + 1} · {r.source.name}
+                  {settings.failover !== false ? '自动换线' : '自动选线'}
                 </button>
-              ))}
-            </div>
+                {station.routes.map((r, i) => (
+                  <button
+                    key={r.channel.url}
+                    aria-pressed={active?.episode?.url === r.channel.url}
+                    className={active?.episode?.url === r.channel.url ? 'active' : ''}
+                    onClick={() => {
+                      setManual(true);
+                      onPlay(r.channel, r.source);
+                    }}
+                  >
+                    {i + 1} · {r.source.name}
+                  </button>
+                ))}
+              </div>
+            </details>
           )}
           {recent.length > 0 && (
             <div className="recent-stations">
@@ -286,9 +299,9 @@ export function Live({
         <aside className="guide" aria-label="频道列表">
           {!source ? (
             <div className="guide-state">
-              暂无可用的直播订阅
+              暂无可用频道
               <button className="button primary" onClick={manage}>
-                管理直播订阅
+                打开偏好设置
               </button>
             </div>
           ) : loading ? (
@@ -347,10 +360,7 @@ export function Live({
                     <Logo channel={c} />
                     <span>
                       <strong>{c.name}</strong>
-                      <small>
-                        {c.group}
-                        {c.routes.length > 1 ? ' · ' + c.routes.length + ' 条线路' : ''}
-                      </small>
+                      <small>{c.group}</small>
                     </span>
                     {i === index ? <b>当前</b> : <Play size={15} fill="currentColor" />}
                   </button>

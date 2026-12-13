@@ -5,11 +5,13 @@ import { httpURL, downloadURL, importSources, sourceKey } from '../lib/model';
 import { fetchText } from '../lib/api';
 export function SourceEditor({
   source,
+  defaultKind,
   sources,
   onClose,
   onSave,
 }: {
   source?: Source;
+  defaultKind: Source['kind'];
   sources: Source[];
   onClose: () => void;
   onSave: (sources: Source[]) => Promise<void>;
@@ -17,7 +19,7 @@ export function SourceEditor({
   const [tab, setTab] = useState('single'),
     [name, setName] = useState(source?.name ?? ''),
     [url, setUrl] = useState(source?.url ?? ''),
-    [kind, setKind] = useState<'cms' | 'live'>(source?.kind === 'live' ? 'live' : 'cms'),
+    [kind, setKind] = useState<'cms' | 'live'>(source?.kind ?? defaultKind),
     [mode, setMode] = useState(requestMode(source?.requestMode)),
     [text, setText] = useState(''),
     [error, setError] = useState(''),
@@ -31,7 +33,7 @@ export function SourceEditor({
       return;
     }
     await onSave(
-      source ? sources.map((s) => (s.id === source.id ? unique[0] : s)) : [...sources, ...unique],
+      source ? sources.map((s) => (s.id === source.id ? unique[0] : s)) : [...sources, ...unique]
     );
     onClose();
   };
@@ -226,10 +228,10 @@ export function SourceEditor({
               {source
                 ? '保存修改'
                 : tab === 'single'
-                  ? '添加订阅'
-                  : preview
-                    ? '确认导入'
-                    : '预览订阅'}
+                ? '添加订阅'
+                : preview
+                ? '确认导入'
+                : '预览订阅'}
             </button>
           </div>
         </form>
