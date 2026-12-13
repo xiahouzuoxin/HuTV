@@ -1,3 +1,4 @@
+import { vodURLs } from '../shared/publicSources.ts';
 import { handleDiscovery } from './discovery.ts';
 import { defaults } from '../shared/defaults.ts';
 export interface Env {
@@ -8,7 +9,7 @@ import { readBoundedText } from '../shared/bounded.ts';
 const json = (error: string, status: number) =>
   Response.json(
     { error },
-    { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } },
+    { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } }
   );
 export function allowedURL(input: string, env: Env): URL {
   const url = new URL(input);
@@ -27,7 +28,14 @@ export function allowedURL(input: string, env: Env): URL {
       .map((x) => x.trim())
       .filter(Boolean),
   ]);
-  if (!allowed.has(url.origin)) throw Error('此域名尚未加入代理白名单');
+  if (
+    !allowed.has(url.origin) &&
+    !(
+      vodURLs.has(url.origin + url.pathname) &&
+      [...url.searchParams.keys()].every((k) => ['ac', 'pg', 'wd', 'ids', 't'].includes(k))
+    )
+  )
+    throw Error('此域名尚未加入代理白名单');
   const host = url.hostname.toLowerCase();
   if (
     host === 'localhost' ||
@@ -129,7 +137,7 @@ export async function handleAPI(request: Request, env: Env): Promise<Response | 
   } catch (e) {
     return json(
       e instanceof Error && /超过/.test(e.message) ? e.message : '源请求失败或超时，请稍后重试',
-      502,
+      502
     );
   }
 }

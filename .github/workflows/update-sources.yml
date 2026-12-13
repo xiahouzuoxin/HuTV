@@ -1,0 +1,52 @@
+name: Refresh public sources
+on:
+  schedule:
+    - cron: '23 3 1 * *'
+      timezone: 'Asia/Shanghai'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-sources.yml'
+      - 'web/scripts/update-sources.mjs'
+      - 'web/shared/publicSources.ts'
+
+permissions:
+  contents: write
+concurrency:
+  group: hutv-source-data
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - name: Build and publish only changed data
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/source-data"
+          if git ls-remote --exit-code --heads origin refs/heads/source-data > /dev/null; then
+            git fetch --depth=1 origin refs/heads/source-data:refs/remotes/origin/source-data
+            git worktree add -b source-data "$output" refs/remotes/origin/source-data
+          else
+            git worktree add --detach --no-checkout "$output" HEAD
+            git -C "$output" switch --orphan source-data
+          fi
+          node --experimental-strip-types web/scripts/update-sources.mjs "$output"
+          cd "$output"
+          git add -- manifest.json vod.json live.json metadata.json
+          if git diff --cached --quiet; then
+            echo "Directory unchanged"
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Refresh public source directory'
+          git push origin HEAD:refs/heads/source-data

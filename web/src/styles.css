@@ -2924,3 +2924,56 @@ img {
     position: static;
   }
 }
+
+.directory-panel {
+  padding: 20px;
+  margin: 0 0 24px;
+  background: #1c1c20;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+}
+.directory-panel header,
+.directory-options,
+.directory-panel label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.directory-panel header {
+  justify-content: space-between;
+}
+.directory-panel h2 {
+  font-size: 17px;
+}
+.directory-panel p,
+.directory-panel small {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 5px;
+}
+.directory-panel label,
+.directory-panel summary {
+  cursor: pointer;
+  font-size: 13px;
+  padding: 8px 0;
+}
+.directory-panel input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.directory-options {
+  margin-top: 12px;
+  column-gap: 22px;
+}
+.directory-panel details {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 6px;
+}
+.directory-panel small {
+  margin: 0 0 0 auto;
+  overflow-wrap: anywhere;
+}
