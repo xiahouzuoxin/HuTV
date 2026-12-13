@@ -1,3 +1,4 @@
+import { Live } from './components/Live';
 import { Episodes } from './components/Episodes';
 import { matchEpisode, groupTitles, mediaKind, titleKey, type Edition } from './lib/catalog';
 import { clearDiscoveryCache } from './lib/discovery';
@@ -40,9 +41,9 @@ import type {
   HistoryEntry,
 } from '../shared/types';
 import { defaults } from '../shared/defaults';
-import { cms, concurrent, fetchText } from './lib/api';
+import { cms, concurrent } from './lib/api';
 import { loadLibrary, saveLibrary, initialLibrary, validateLibrary } from './lib/store';
-import { parseLive, recordKey, sourceKey, time } from './lib/model';
+import { recordKey, sourceKey, time } from './lib/model';
 import { Card } from './components/Card';
 import { Player } from './components/Player';
 import { SourceEditor } from './components/SourceEditor';
@@ -131,13 +132,8 @@ export default function App() {
     [sourceKind, setSourceKind] = useState<'cms' | 'live'>('cms'),
     [dragged, setDragged] = useState<string | null>(null),
     [mobileNav, setMobileNav] = useState(false);
-  const [liveSource, setLiveSource] = useState('live-0'),
-    [channels, setChannels] = useState<Channel[]>([]),
-    [liveLoading, setLiveLoading] = useState(false),
-    [liveError, setLiveError] = useState(''),
-    [liveQuery, setLiveQuery] = useState(''),
-    [liveGroup, setLiveGroup] = useState('all'),
-    [liveRun, setLiveRun] = useState(0);
+  const [liveSource, setLiveSource] = useState('live-0');
+  const [showRecent, setShowRecent] = useState(false);
   const source = library.sources.find((s) => s.id === selectedSource),
     enabledCMS = library.sources.filter((s) => s.enabled && s.kind !== 'live'),
     enabledLive = library.sources.filter((s) => s.enabled && s.kind === 'live');
@@ -198,7 +194,7 @@ export default function App() {
     requestAnimationFrame(() => window.scrollTo(0, scroll.current));
   };
   useEffect(() => {
-    if (!detail && !pending) return;
+    if (detail?.live || (!detail && !pending)) return;
     const exit = (e: KeyboardEvent) => {
       if (
         e.key === 'Escape' &&
@@ -286,6 +282,7 @@ export default function App() {
   const search = (text: string) => {
     const k = text.trim().slice(0, 100);
     if (!k) return;
+    setShowRecent(false);
     navigate('search');
     setQuery(k);
     setKeyword(k);
@@ -295,31 +292,6 @@ export default function App() {
       searches: [k, ...old.searches.filter((s) => s !== k)].slice(0, 30),
     }));
   };
-  useEffect(() => {
-    if (view !== 'live' || !hydrated) return;
-    const s = library.sources.find((s) => s.id === liveSource && s.enabled);
-    if (!s) return;
-    const c = new AbortController();
-    setLiveLoading(true);
-    setLiveError('');
-    setChannels([]);
-    setLiveGroup('all');
-    fetchText(s.url, c.signal, s.requestMode)
-      .then((text) => {
-        if (!c.signal.aborted) {
-          const rows = parseLive(text, s.url);
-          if (!rows.length) throw Error('此列表没有浏览器可用的 HTTP(S) 频道');
-          setChannels(rows);
-        }
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) setLiveError(message(e));
-      })
-      .finally(() => {
-        if (!c.signal.aborted) setLiveLoading(false);
-      });
-    return () => c.abort();
-  }, [view, liveSource, liveRun, hydrated, library.sources]);
   const videoTime = () => document.querySelector('video')?.currentTime ?? detail?.start ?? 0;
   const openMovie = async (
     movie: Movie,
@@ -519,7 +491,8 @@ export default function App() {
       language: '',
       episodes: [{ id: channel.id, name: channel.name, url: channel.url, line: channel.group }],
     };
-    scroll.current = window.scrollY;
+    if (view !== 'live') navigate('live');
+    if (enabledLive.some((item) => item.id === s.id)) setLiveSource(s.id);
     setDetail({ movie, source: s, episode: movie.episodes[0], start: 0, live: true });
     setDetailError('');
     setDetailLoading(false);
@@ -646,6 +619,16 @@ export default function App() {
           </nav>
           <form
             className="global-search"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setShowRecent(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setShowRecent(false);
+                e.currentTarget.querySelector('input')?.blur();
+              }
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               search(query);
@@ -654,11 +637,34 @@ export default function App() {
             <Search size={18} />
             <input
               aria-label="搜索影片"
+              autoComplete="off"
+              onFocus={() => setShowRecent(true)}
+              onClick={() => setShowRecent(true)}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setShowRecent(!e.target.value);
+              }}
               placeholder="搜索电影、剧集，发现下一部好片"
             />
             <kbd>↵</kbd>
+            {showRecent && library.searches.length > 0 && (
+              <section className="recent-searches" aria-label="最近搜索">
+                <span>最近搜索</span>
+                {library.searches.slice(0, 6).map((s) => (
+                  <button
+                    type="button"
+                    key={s}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => search(s)}
+                  >
+                    <History size={15} />
+                    <span>{s}</span>
+                    <ArrowRight size={14} />
+                  </button>
+                ))}
+              </section>
+            )}
           </form>
         </header>
         {storageError && (
@@ -678,6 +684,23 @@ export default function App() {
               <LoaderCircle className="spinning" />
               正在打开你的片库…
             </div>
+          ) : view === 'live' ? (
+            <Live
+              sources={enabledLive}
+              sourceId={liveSource}
+              changeSource={setLiveSource}
+              active={detail?.live ? detail : null}
+              onPlay={playChannel}
+              history={library.history}
+              settings={library.settings}
+              onProgress={(position, duration) => {
+                if (detail) recordProgress(detail, position, duration);
+              }}
+              manage={() => {
+                setSourceKind('live');
+                navigate('sources');
+              }}
+            />
           ) : pending ? (
             <section className="match-panel">
               <button className="back-button" onClick={back}>
@@ -706,13 +729,7 @@ export default function App() {
               <button className="back-button" onClick={back}>
                 <ArrowLeft size={17} />
                 返回
-                {view === 'history'
-                  ? '观看历史'
-                  : view === 'search'
-                  ? '搜索结果'
-                  : view === 'live'
-                  ? '直播列表'
-                  : '片库'}
+                {view === 'history' ? '观看历史' : view === 'search' ? '搜索结果' : '片库'}
               </button>
               {detail.episode && (
                 <Player
@@ -943,7 +960,7 @@ export default function App() {
                                   name: h.movie.title,
                                   url: h.movie.episodes[0].url,
                                   logo: h.movie.poster,
-                                  group: '直播',
+                                  group: h.movie.category || '直播',
                                 },
                                 h.source
                               )
@@ -1091,17 +1108,6 @@ export default function App() {
                   )}
                 </section>
               )}
-              {section === 'home' && library.searches.length > 0 && (
-                <section className="recent-searches">
-                  <span>最近搜索</span>
-                  {library.searches.slice(0, 6).map((s) => (
-                    <button key={s} onClick={() => search(s)}>
-                      {s}
-                      <ArrowRight size={12} />
-                    </button>
-                  ))}
-                </section>
-              )}
             </>
           ) : view === 'search' ? (
             <>
@@ -1161,116 +1167,6 @@ export default function App() {
                 />
               )}
             </>
-          ) : view === 'live' ? (
-            <>
-              {sectionHeading(
-                'A WINDOW TO THE WORLD',
-                '此刻，正在直播',
-                '打开一个频道，看看世界的另一面。',
-                <button
-                  className="button ghost"
-                  onClick={() => setLiveRun((n) => n + 1)}
-                  disabled={liveLoading}
-                >
-                  <RefreshCw size={15} />
-                  刷新频道
-                </button>
-              )}
-              <div className="live-toolbar">
-                <select
-                  aria-label="选择直播源"
-                  value={liveSource}
-                  onChange={(e) => setLiveSource(e.target.value)}
-                >
-                  {enabledLive.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-                <div className="input-icon">
-                  <Search size={16} />
-                  <input
-                    aria-label="搜索频道"
-                    value={liveQuery}
-                    onChange={(e) => setLiveQuery(e.target.value)}
-                    placeholder="搜索频道名称"
-                  />
-                </div>
-              </div>
-              {!enabledLive.length ? (
-                <Empty
-                  icon={<Radio />}
-                  title="连接你的直播列表"
-                  description="添加 M3U 或 TXT 订阅，频道就会出现在这里。"
-                >
-                  <button className="button primary" onClick={() => setEditor(null)}>
-                    添加直播订阅
-                  </button>
-                </Empty>
-              ) : liveLoading ? (
-                <div className="loading-state">
-                  <LoaderCircle className="spinning" />
-                  正在读取频道列表…
-                </div>
-              ) : liveError ? (
-                <StateError text={liveError} retry={() => setLiveRun((n) => n + 1)} />
-              ) : (
-                <>
-                  <div className="tabs live-groups">
-                    <button
-                      className={liveGroup === 'all' ? 'active' : ''}
-                      onClick={() => setLiveGroup('all')}
-                    >
-                      全部频道
-                    </button>
-                    {[...new Set(channels.map((c) => c.group))].map((g) => (
-                      <button
-                        key={g}
-                        className={g === liveGroup ? 'active' : ''}
-                        onClick={() => setLiveGroup(g)}
-                      >
-                        {g}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="channel-grid">
-                    {channels
-                      .filter(
-                        (c) =>
-                          (liveGroup === 'all' || c.group === liveGroup) &&
-                          c.name.toLowerCase().includes(liveQuery.toLowerCase())
-                      )
-                      .map((c) => (
-                        <button
-                          className="channel-card"
-                          key={c.id}
-                          onClick={() => {
-                            const s = library.sources.find((s) => s.id === liveSource);
-                            if (s) playChannel(c, s);
-                          }}
-                        >
-                          {c.logo ? (
-                            <img
-                              src={c.logo}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                e.currentTarget.style.visibility = 'hidden';
-                              }}
-                            />
-                          ) : (
-                            <Radio size={28} />
-                          )}
-                          <strong>{c.name}</strong>
-                          <span>{c.group}</span>
-                          <Play size={16} className="channel-play" />
-                        </button>
-                      ))}
-                  </div>
-                </>
-              )}
-            </>
           ) : view === 'history' ? (
             <>
               {sectionHeading(
@@ -1320,7 +1216,7 @@ export default function App() {
                                 name: h.movie.title,
                                 url: h.movie.episodes[0].url,
                                 logo: h.movie.poster,
-                                group: '直播',
+                                group: h.movie.category || '直播',
                               },
                               h.source
                             )

@@ -331,3 +331,83 @@ test('M3U8 is the default line while manual line selection is respected', async 
   await page.getByRole('button', { name: '开始观看', exact: true }).click();
   await expect(page.locator('.player-heading small')).toContainText('MP4');
 });
+
+test('recent searches open only on demand and can be reused', async ({ page }) => {
+  await page.goto('/');
+  const input = page.getByLabel('搜索影片');
+  await input.fill('测试');
+  await input.press('Enter');
+  await expect(page.getByRole('button', { name: '查看 测试电影' })).toBeVisible();
+  await page.getByRole('button', { name: '发现片库' }).click();
+  const recent = page.getByRole('region', { name: '最近搜索' });
+  await expect(recent).toBeHidden();
+  await input.click();
+  await expect(recent).toBeVisible();
+  await input.press('Escape');
+  await expect(recent).toBeHidden();
+  await input.click();
+  await recent.getByRole('button', { name: '测试' }).click();
+  await expect(recent).toBeHidden();
+  await expect(page.getByRole('button', { name: '查看 测试电影' })).toBeVisible();
+});
+
+test.describe('touch discovery', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
+  test('swiping featured films updates the indicator and still supports taps', async ({ page }) => {
+    await page.goto('/');
+    const second = page.getByRole('button', { name: '精选 另一部推荐' });
+    await expect(second).toBeVisible();
+    const box = (await page.locator('.slides').boundingBox())!;
+    const session = await page.context().newCDPSession(page);
+    const y = box.y + box.height * 0.4;
+    await session.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: box.x + box.width * 0.85, y }],
+    });
+    for (let n = 1; n <= 8; n++)
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: box.x + box.width * (0.85 - n * 0.09), y }],
+      });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(second).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: '精选 推荐影片' }).tap();
+    await expect(second).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+test('live guide keeps playback while filtering and wraps within the filtered list', async ({
+  page,
+}) => {
+  await page.route('**/api/fetch', (route) =>
+    route.fulfill({
+      body: '体育,#genre#\n体育一台,https://example.org/1.mp4\n体育二台,https://example.org/2.mp4\n新闻,#genre#\n新闻台,https://example.org/3.mp4',
+    })
+  );
+  await page.route('https://example.org/**', (route) => route.abort());
+  await page.goto('/');
+  await page.getByRole('button', { name: '在线直播' }).click();
+  const guide = page.getByRole('complementary', { name: '频道列表' });
+  await guide.getByRole('button', { name: '体育', exact: true }).click();
+  await guide.getByRole('button', { name: /体育一台/ }).click();
+  const title = page.locator('.now-playing strong');
+  await expect(title).toHaveText('体育一台');
+  await page.getByRole('button', { name: '上一台' }).click();
+  await expect(title).toHaveText('体育二台');
+  await page.getByLabel('搜索频道').fill('一台');
+  await expect(title).toHaveText('体育二台');
+  await page.getByRole('button', { name: '下一台' }).click();
+  await expect(title).toHaveText('体育一台');
+  await expect(page.getByRole('button', { name: '下一台' })).toBeDisabled();
+  await page.getByLabel('搜索频道').fill('其他');
+  await guide.getByRole('button', { name: '清除筛选' }).click();
+  await page.getByRole('button', { name: '上一个频道' }).click();
+  await expect(title).toHaveText('新闻台');
+  await expect(page.locator('video')).toHaveCount(1);
+  for (const width of [1440, 375, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+  }
+});

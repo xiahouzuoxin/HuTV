@@ -113,39 +113,72 @@ function Shelf({
     })();
     return () => controller.abort();
   }, [kind, tag, refresh]);
-  const pick = items[index] ?? items[0];
+  const slides = useRef<HTMLDivElement>(null);
+  const picks = items.slice(0, 5);
   const label = tag + (kind === 'movie' ? '电影' : '剧集');
   return (
     <section className="shelf">
-      {featured && pick && (
-        <div className="spotlight">
-          {pick.poster && (
-            <>
-              <img className="ambience" src={pick.poster} alt="" />
-              <img className="feature-art" src={pick.poster} alt="" />
-            </>
-          )}
-          <div className="feature-copy">
-            <strong>今日精选　 /　 0{index + 1}</strong>
-            <h1>{pick.title}</h1>
-            <p>
-              {pick.rating && '★ ' + pick.rating.value.toFixed(1) + '　·　'}
-              {label}
-            </p>
-            <button className="feature-action" onClick={() => onOpen(pick)}>
-              <Play size={18} fill="currentColor" />
-              查看详情
-            </button>
-            <div className="dots">
-              {items.slice(0, 5).map((m, i) => (
-                <button
-                  key={m.id}
-                  aria-label={'精选 ' + m.title}
-                  aria-pressed={i === index}
-                  onClick={() => setIndex(i)}
-                />
-              ))}
-            </div>
+      {featured && picks.length > 0 && (
+        <div className="featured" role="region" aria-label="今日精选">
+          <div
+            className="slides"
+            ref={slides}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (el.clientWidth)
+                setIndex(
+                  Math.max(
+                    0,
+                    Math.min(picks.length - 1, Math.round(el.scrollLeft / el.clientWidth))
+                  )
+                );
+            }}
+          >
+            {picks.map((pick, i) => (
+              <div key={pick.id} className="spotlight" aria-hidden={i !== index}>
+                {pick.poster && (
+                  <>
+                    <img className="ambience" src={pick.poster} alt="" draggable={false} />
+                    <img className="feature-art" src={pick.poster} alt="" draggable={false} />
+                  </>
+                )}
+                <div className="feature-copy">
+                  <strong>今日精选　 /　 0{i + 1}</strong>
+                  <h1>{pick.title}</h1>
+                  <p>
+                    {pick.rating && '★ ' + pick.rating.value.toFixed(1) + '　·　'}
+                    {label}
+                  </p>
+                  <button
+                    tabIndex={i === index ? 0 : -1}
+                    className="feature-action"
+                    onClick={() => onOpen(pick)}
+                  >
+                    <Play size={18} fill="currentColor" />
+                    查看详情
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="dots">
+            {picks.map((m, i) => (
+              <button
+                key={m.id}
+                aria-label={'精选 ' + m.title}
+                aria-pressed={i === index}
+                onClick={() => {
+                  const el = slides.current;
+                  if (el)
+                    el.scrollTo({
+                      left: i * el.clientWidth,
+                      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches
+                        ? 'instant'
+                        : 'smooth',
+                    });
+                }}
+              />
+            ))}
           </div>
         </div>
       )}
