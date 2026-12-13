@@ -1,6 +1,8 @@
+import { Episodes } from './components/Episodes';
+import { matchEpisode, groupTitles, mediaKind, titleKey, type Edition } from './lib/catalog';
 import { clearDiscoveryCache } from './lib/discovery';
 import { Discovery } from './components/Discovery';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Compass,
   Radio,
@@ -98,12 +100,14 @@ export default function App() {
     [hydrated, setHydrated] = useState(false),
     [canPersist, setCanPersist] = useState(false),
     [storageError, setStorageError] = useState('');
+  const [section, setSection] = useState<'home' | 'movie' | 'tv'>('home');
   const [view, setView] = useState<View>('library'),
     [query, setQuery] = useState(''),
     [keyword, setKeyword] = useState(''),
     [searchRun, setSearchRun] = useState(0),
     [results, setResults] = useState<SearchResult[]>([]),
-    [resultSource, setResultSource] = useState('all'),
+    [editions, setEditions] = useState<Edition[]>([]),
+    [pending, setPending] = useState<Movie | null>(null),
     [searching, setSearching] = useState(false);
   const [selectedSource, setSelectedSource] = useState('douban'),
     [category, setCategory] = useState(''),
@@ -159,7 +163,7 @@ export default function App() {
   useEffect(() => {
     if (hydrated && canPersist)
       saveLibrary(library).catch(() =>
-        setStorageError('本地存储写入失败，请导出数据备份并检查浏览器可用空间。'),
+        setStorageError('本地存储写入失败，请导出数据备份并检查浏览器可用空间。')
       );
   }, [library, hydrated, canPersist]);
   useEffect(() => {
@@ -178,11 +182,40 @@ export default function App() {
     if (enabledLive.length && !enabledLive.some((s) => s.id === liveSource))
       setLiveSource(enabledLive[0].id);
   }, [library.sources]);
-  const navigate = (v: View) => {
+  const lookup = useRef<AbortController | null>(null);
+  const scroll = useRef(0);
+  const closeDetail = () => {
+    lookup.current?.abort();
     detailController.current?.abort();
+    setPending(null);
+    setEditions([]);
     setDetail(null);
     setDetailError('');
     setDetailLoading(false);
+  };
+  const back = () => {
+    closeDetail();
+    requestAnimationFrame(() => window.scrollTo(0, scroll.current));
+  };
+  useEffect(() => {
+    if (!detail && !pending) return;
+    const exit = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !document.fullscreenElement &&
+        !document.querySelector('.player.fullscreen')
+      )
+        back();
+    };
+    window.addEventListener('keydown', exit);
+    return () => window.removeEventListener('keydown', exit);
+  }, [!!detail, !!pending]);
+  const navigate = (v: View) => {
+    closeDetail();
+    if (v === 'library') {
+      setSelectedSource('douban');
+      setSection('home');
+    }
     setView(v);
     setMobileNav(false);
     if (v !== 'search') {
@@ -223,7 +256,7 @@ export default function App() {
     searchController.current?.abort();
     searchController.current = c;
     setSearching(true);
-    setResultSource('all');
+
     const sources = library.sources.filter((s) => s.enabled && s.kind !== 'live');
     setResults(sources.map((source) => ({ source, items: [], status: 'loading' })));
     concurrent(sources, library.settings.concurrency, c.signal, async (source) => {
@@ -232,8 +265,8 @@ export default function App() {
         if (!c.signal.aborted)
           setResults((old) =>
             old.map((r) =>
-              r.source.id === source.id ? { source, items: response.items, status: 'done' } : r,
-            ),
+              r.source.id === source.id ? { source, items: response.items, status: 'done' } : r
+            )
           );
       } catch (e) {
         if (!c.signal.aborted)
@@ -241,8 +274,8 @@ export default function App() {
             old.map((r) =>
               r.source.id === source.id
                 ? { source, items: [], status: 'error', error: message(e) }
-                : r,
-            ),
+                : r
+            )
           );
       }
     }).finally(() => {
@@ -287,7 +320,22 @@ export default function App() {
       });
     return () => c.abort();
   }, [view, liveSource, liveRun, hydrated, library.sources]);
-  const openMovie = async (movie: Movie, s: Source, entry?: HistoryEntry) => {
+  const videoTime = () => document.querySelector('video')?.currentTime ?? detail?.start ?? 0;
+  const openMovie = async (
+    movie: Movie,
+    s: Source,
+    entry?: HistoryEntry,
+    switching = false,
+    fromShelf = false
+  ) => {
+    const previous =
+      switching && (!detail?.movie.year || !movie.year || detail.movie.year === movie.year)
+        ? detail?.episode
+        : undefined;
+    const position = switching ? videoTime() : 0;
+    if (!fromShelf && !detail && !pending) scroll.current = window.scrollY;
+
+    setPending(null);
     s = stateRef.current.sources.find((source) => source.id === s.id) ?? s;
     detailController.current?.abort();
     const c = new AbortController();
@@ -302,22 +350,127 @@ export default function App() {
       if (c.signal.aborted) return;
       const fresh = response.items[0];
       if (!fresh) throw Error('源未返回影片详情');
-      const ep = entry
+      const ep = previous
+        ? matchEpisode(fresh.episodes, previous, detail?.movie.episodes.length === 1)
+        : entry
         ? fresh.episodes.find((e) => e.id === entry.episodeId) ||
           fresh.episodes.find(
-            (e) => e.name === movie.episodes.find((e) => e.id === entry.episodeId)?.name,
+            (e) => e.name === movie.episodes.find((e) => e.id === entry.episodeId)?.name
           )
         : undefined;
-      setDetail({ movie: fresh, source: s, start: entry?.position ?? 0, episode: ep });
-      setLine(ep?.line ?? fresh.episodes[0]?.line ?? '');
+      if (previous && !ep) notify('这个版本缺少对应集数，请重新选集');
+      setDetail({
+        movie: fresh,
+        source: s,
+        start: ep ? position || entry?.position || 0 : 0,
+        episode: ep,
+      });
+      const savedId = stateRef.current.history.find((h) => h.id === recordKey(s, fresh))?.episodeId;
+      setLine(
+        ep?.line ??
+          fresh.episodes.find((e) => e.id === savedId)?.line ??
+          fresh.episodes[0]?.line ??
+          ''
+      );
     } catch (e) {
-      if (!c.signal.aborted) setDetailError(message(e));
+      if (!c.signal.aborted) {
+        if (switching && detail) {
+          setDetail({ ...detail, start: position });
+          setLine(line);
+          notify('切换失败，已返回原订阅');
+        } else setDetailError(message(e));
+      }
     } finally {
       if (!c.signal.aborted) setDetailLoading(false);
     }
   };
+  const discover = async (pick: Movie) => {
+    closeDetail();
+    if (!pending) scroll.current = window.scrollY;
+    setPending(pick);
+    window.scrollTo(0, 0);
+    const c = new AbortController();
+    lookup.current = c;
+    const recent = library.history.find(
+      (h) =>
+        !h.live &&
+        enabledCMS.some((s) => s.id === h.source.id) &&
+        titleKey(h.movie.title) === titleKey(pick.title) &&
+        (!mediaKind(h.movie) || mediaKind(h.movie) === mediaKind(pick))
+    );
+    const matches: Edition[] = recent ? [{ movie: recent.movie, source: recent.source }] : [];
+    if (recent) {
+      setEditions([...matches]);
+      void openMovie(recent.movie, recent.source, undefined, false, true);
+    }
+    let failed = 0;
+    await concurrent(enabledCMS, library.settings.concurrency, c.signal, async (source) => {
+      try {
+        const { items } = await cms(source, 'search', { wd: pick.title }, c.signal);
+        if (c.signal.aborted) return;
+        const first = !matches.length;
+        for (const movie of items) {
+          if (matches.some((m) => m.source.id === source.id && m.movie.id === movie.id)) continue;
+          if (titleKey(movie.title) !== titleKey(pick.title)) continue;
+          if (mediaKind(movie) && mediaKind(movie) !== mediaKind(pick)) continue;
+          matches.push({ movie, source });
+        }
+        setEditions([...matches]);
+        if (first && matches.length)
+          void openMovie(matches[0].movie, source, undefined, false, true);
+      } catch {
+        failed++;
+      }
+    });
+    if (!c.signal.aborted && !matches.length)
+      setDetailError(
+        !enabledCMS.length
+          ? '尚未启用点播源'
+          : failed === enabledCMS.length
+          ? '暂时无法连接片源'
+          : '没有找到同名影片，可搜索其他译名或版本'
+      );
+  };
+  // History and direct CMS links also need alternatives, even without a search page.
+  const anchor = detail?.movie;
+  useEffect(() => {
+    if (
+      !anchor ||
+      detail?.live ||
+      (lookup.current && !lookup.current.signal.aborted) ||
+      view === 'search'
+    )
+      return;
+    const c = new AbortController();
+    const matches: Edition[] = [{ movie: anchor, source: detail!.source }];
+    setEditions([...matches]);
+    void concurrent(
+      enabledCMS.filter((s) => s.id !== detail!.source.id),
+      library.settings.concurrency,
+      c.signal,
+      async (source) => {
+        try {
+          const { items } = await cms(source, 'search', { wd: anchor.title }, c.signal);
+          if (c.signal.aborted) return;
+          for (const movie of items) {
+            if (
+              titleKey(movie.title) === titleKey(anchor.title) &&
+              (!anchor.year || !movie.year || anchor.year === movie.year) &&
+              (!mediaKind(anchor) || !mediaKind(movie) || mediaKind(anchor) === mediaKind(movie))
+            )
+              matches.push({ movie, source });
+          }
+          setEditions([...matches]);
+        } catch {
+          /* A failed alternate must not interrupt the current stream. */
+        }
+      }
+    );
+    return () => c.abort();
+  }, [!!anchor, view]);
   const openingKey = detail ? recordKey(detail.source, detail.movie) : '';
   const chooseEpisode = (episode: Episode, start = 0) => {
+    if (!detail?.episode) window.scrollTo(0, 0);
     setDetail((old) =>
       old
         ? {
@@ -325,10 +478,10 @@ export default function App() {
             episode,
             start: Math.max(
               start,
-              stateRef.current.openings[recordKey(old.source, old.movie)] || 0,
+              stateRef.current.openings[recordKey(old.source, old.movie)] || 0
             ),
           }
-        : old,
+        : old
     );
     setLine(episode.line);
   };
@@ -366,13 +519,14 @@ export default function App() {
       language: '',
       episodes: [{ id: channel.id, name: channel.name, url: channel.url, line: channel.group }],
     };
+    scroll.current = window.scrollY;
     setDetail({ movie, source: s, episode: movie.episodes[0], start: 0, live: true });
     setDetailError('');
     setDetailLoading(false);
   };
   const exportData = () => {
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(stateRef.current, null, 2)], { type: 'application/json' }),
+      new Blob([JSON.stringify(stateRef.current, null, 2)], { type: 'application/json' })
     );
     const a = document.createElement('a');
     a.href = url;
@@ -391,18 +545,26 @@ export default function App() {
       return { ...old, sources: list };
     });
   };
-  const sortedResults = [...results].sort((a, b) => b.items.length - a.items.length),
-    selectedResults =
-      resultSource === 'all'
-        ? sortedResults
-        : sortedResults.filter((r) => r.source.id === resultSource);
-  const totalResults = results.reduce((n, r) => n + r.items.length, 0),
-    validSources = results.filter((r) => r.items.length).length;
+  const lineEpisodes = useMemo(
+    () => detail?.movie.episodes.filter((e) => e.line === line) ?? [],
+    [detail?.movie, line]
+  );
+  const titles = useMemo(() => groupTitles(results), [results]);
+  const versions =
+    view === 'search' && detail
+      ? titles.find((group) =>
+          group.some((x) => x.movie.id === detail.movie.id && x.source.id === detail.source.id)
+        ) ?? editions
+      : editions;
+  const resume = library.history.find(
+    (h) => h.id === openingKey && h.position > 0 && (!h.duration || h.position < h.duration - 5)
+  );
+  const saved = detail?.movie.episodes.find((e) => e.id === resume?.episodeId && e.line === line);
   const sectionHeading = (
     eyebrow: string,
     title: string,
     description: string,
-    action?: ReactNode,
+    action?: ReactNode
   ) => (
     <div className="page-heading">
       <div>
@@ -471,10 +633,17 @@ export default function App() {
           >
             <Menu size={22} />
           </button>
-          <div className="breadcrumb">
-            我的空间 <span>/</span>{' '}
-            {view === 'search' ? '搜索结果' : (nav.find((n) => n.id === view)?.label ?? '偏好设置')}
-          </div>
+          <button className="wordmark" onClick={() => navigate('library')}>
+            HuTV
+          </button>
+          <nav className="cinema-nav">
+            {nav.map(({ id, label }) => (
+              <button key={id} className={view === id ? 'active' : ''} onClick={() => navigate(id)}>
+                {label}
+              </button>
+            ))}
+            <button onClick={() => navigate('settings')}>偏好设置</button>
+          </nav>
           <form
             className="global-search"
             onSubmit={(e) => {
@@ -491,10 +660,6 @@ export default function App() {
             />
             <kbd>↵</kbd>
           </form>
-          <button className="button compact add-top" onClick={() => setEditor(null)}>
-            <Plus size={16} />
-            添加订阅
-          </button>
         </header>
         {storageError && (
           <div className="storage-notice" role="alert">
@@ -503,31 +668,51 @@ export default function App() {
           </div>
         )}
         <div className="page-content">
+          {hydrated && view === 'library' && selectedSource === 'douban' && (
+            <div hidden={!!detail || !!pending}>
+              <Discovery section={section} setSection={setSection} onOpen={discover} />
+            </div>
+          )}
           {!hydrated ? (
             <div className="loading-state">
               <LoaderCircle className="spinning" />
               正在打开你的片库…
             </div>
+          ) : pending ? (
+            <section className="match-panel">
+              <button className="back-button" onClick={back}>
+                <ArrowLeft size={17} />
+                返回片库
+              </button>
+              <h1>{pending.title}</h1>
+              {detailError ? (
+                <>
+                  <StateError text={detailError} retry={() => discover(pending)} />
+                  <button
+                    className="button primary"
+                    onClick={() =>
+                      enabledCMS.length ? search(pending.title) : navigate('sources')
+                    }
+                  >
+                    {enabledCMS.length ? '搜索更多版本' : '管理片源'}
+                  </button>
+                </>
+              ) : (
+                <p role="status">正在匹配播放版本…</p>
+              )}
+            </section>
           ) : detail ? (
             <>
-              <button
-                className="back-button"
-                onClick={() => {
-                  detailController.current?.abort();
-                  setDetail(null);
-                  setDetailLoading(false);
-                  setDetailError('');
-                }}
-              >
+              <button className="back-button" onClick={back}>
                 <ArrowLeft size={17} />
                 返回
                 {view === 'history'
                   ? '观看历史'
                   : view === 'search'
-                    ? '搜索结果'
-                    : view === 'live'
-                      ? '直播列表'
-                      : '片库'}
+                  ? '搜索结果'
+                  : view === 'live'
+                  ? '直播列表'
+                  : '片库'}
               </button>
               {detail.episode && (
                 <Player
@@ -554,11 +739,11 @@ export default function App() {
                     const fresh = (await cms(detail.source, 'detail', { ids: detail.movie.id }))
                       .items[0];
                     const episode = fresh?.episodes.find(
-                      (e) => e.line === detail.episode!.line && e.name === detail.episode!.name,
+                      (e) => e.line === detail.episode!.line && e.name === detail.episode!.name
                     );
                     if (!episode) throw Error('未找到当前集数，请尝试其他线路');
                     setDetail((old) =>
-                      old
+                      old === detail
                         ? {
                             ...old,
                             movie: fresh,
@@ -567,10 +752,31 @@ export default function App() {
                               stateRef.current.history.find((h) => h.id === openingKey)?.position ??
                               0,
                           }
-                        : old,
+                        : old
                     );
                   }}
                 />
+              )}
+              {!detail.live && versions.length > 0 && (
+                <div className="tabs editions" aria-label="播放版本">
+                  <span>{versions.length > 1 ? '切换订阅' : '当前订阅'}</span>
+                  {versions.map(({ source, movie }) => (
+                    <button
+                      key={source.id + '|' + movie.id}
+                      className={
+                        detail.source.id === source.id && detail.movie.id === movie.id
+                          ? 'active'
+                          : ''
+                      }
+                      onClick={() => {
+                        if (detail.source.id !== source.id || detail.movie.id !== movie.id)
+                          void openMovie(movie, source, undefined, true);
+                      }}
+                    >
+                      {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
+                    </button>
+                  ))}
+                </div>
               )}
               {detailLoading ? (
                 <div className="loading-state">
@@ -584,135 +790,141 @@ export default function App() {
                 />
               ) : (
                 <>
-                  <section className="detail-card">
-                    <img
-                      className="detail-poster"
-                      src={detail.movie.poster || '/app-icon.png'}
-                      alt={detail.movie.title}
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        e.currentTarget.src = '/app-icon.png';
-                      }}
-                    />
-                    <div className="detail-copy">
-                      <span className="eyebrow">{detail.source.name}</span>
-                      <h1>{detail.movie.title}</h1>
-                      <div className="detail-meta">
-                        {[
-                          detail.movie.year,
-                          detail.movie.area,
-                          detail.movie.category,
-                          detail.movie.language,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                        {detail.movie.rating && (
-                          <span className="detail-rating">
-                            {detail.movie.rating.kind === 'douban'
-                              ? '豆瓣评分（源提供）'
-                              : '源评分'}{' '}
-                            {detail.movie.rating.value.toFixed(1)}
-                          </span>
+                  <div className={detail.episode ? 'watching' : 'preview'}>
+                    <section className="detail-card">
+                      <img
+                        className="detail-poster"
+                        src={detail.movie.poster || '/app-icon.png'}
+                        alt={detail.movie.title}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.src = '/app-icon.png';
+                        }}
+                      />
+                      <div className="detail-copy">
+                        <h1>{detail.movie.title}</h1>
+                        <div className="detail-meta">
+                          {[
+                            detail.movie.year,
+                            detail.movie.area,
+                            detail.movie.category,
+                            detail.movie.language,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                          {detail.movie.rating && (
+                            <span className="detail-rating">
+                              {detail.movie.rating.kind === 'douban'
+                                ? '豆瓣评分（源提供）'
+                                : '源评分'}{' '}
+                              {detail.movie.rating.value.toFixed(1)}
+                            </span>
+                          )}
+                        </div>
+                        {detail.movie.director && (
+                          <p className="credits">
+                            <span>导演</span>
+                            {detail.movie.director}
+                          </p>
+                        )}
+                        {detail.movie.actors && (
+                          <p className="credits actors">
+                            <span>演员</span>
+                            {detail.movie.actors}
+                          </p>
+                        )}
+                        <p className="summary">
+                          {detail.movie.summary || '此订阅源未提供内容介绍。'}
+                        </p>
+                        {!detail.episode && detail.movie.episodes[0] && (
+                          <button
+                            className="button primary"
+                            onClick={() =>
+                              saved && resume
+                                ? chooseEpisode(saved, resume.position)
+                                : chooseEpisode(
+                                    detail.movie.episodes.find(
+                                      (episode) => episode.line === line
+                                    ) ?? detail.movie.episodes[0]
+                                  )
+                            }
+                          >
+                            <Play size={17} fill="currentColor" />
+                            {saved && resume
+                              ? '继续观看 · ' + saved.name + ' ' + time(resume.position)
+                              : '开始观看'}
+                          </button>
+                        )}
+                        {!detail.live && (
+                          <button
+                            className="button ghost same-name"
+                            onClick={() => search(detail.movie.title)}
+                          >
+                            <Search size={16} />
+                            更多版本
+                          </button>
                         )}
                       </div>
-                      {detail.movie.director && (
-                        <p className="credits">
-                          <span>导演</span>
-                          {detail.movie.director}
-                        </p>
-                      )}
-                      {detail.movie.actors && (
-                        <p className="credits actors">
-                          <span>演员</span>
-                          {detail.movie.actors}
-                        </p>
-                      )}
-                      <p className="summary">
-                        {detail.movie.summary || '此订阅源未提供内容介绍。'}
-                      </p>
-                      {!detail.episode && detail.movie.episodes[0] && (
-                        <button
-                          className="button primary"
-                          onClick={() =>
-                            chooseEpisode(
-                              detail.movie.episodes.find((episode) => episode.line === line) ??
-                                detail.movie.episodes[0],
-                            )
-                          }
-                        >
-                          <Play size={17} fill="currentColor" />
-                          开始观看
-                        </button>
-                      )}
-                      {!detail.live && (
-                        <button
-                          className="button ghost same-name"
-                          onClick={() => search(detail.movie.title)}
-                        >
-                          <Search size={16} />
-                          搜索其他源
-                        </button>
-                      )}
-                    </div>
-                  </section>
-                  {!detail.live && (
-                    <section className="episode-section">
-                      <div className="section-title">
-                        <h2>
-                          选集播放{' '}
-                          <small>
-                            {detail.movie.episodes.filter((e) => e.line === line).length} 集
-                          </small>
-                        </h2>
-                        <span className="muted">点击集数即可播放</span>
-                      </div>
-                      <div className="tabs">
-                        {[...new Set(detail.movie.episodes.map((e) => e.line))].map((l) => (
-                          <button
-                            key={l}
-                            className={line === l ? 'active' : ''}
-                            onClick={() => setLine(l)}
-                          >
-                            {l}
-                          </button>
-                        ))}
-                      </div>
-                      {!detail.movie.episodes.length ? (
-                        <Empty
-                          title="没有可直接播放的地址"
-                          description="此资源可能需要额外解析，请尝试其他订阅源。"
-                        />
-                      ) : (
-                        <div className="episode-grid">
-                          {detail.movie.episodes
-                            .filter((e) => e.line === line)
-                            .map((e) => (
-                              <button
-                                className={e.id === detail.episode?.id ? 'active' : ''}
-                                key={e.id}
-                                onClick={() => chooseEpisode(e)}
-                              >
-                                {e.name}
-                              </button>
-                            ))}
-                        </div>
-                      )}
                     </section>
-                  )}
+                    {!detail.live && detail.movie.episodes.length !== 1 && (
+                      <section className="episode-section">
+                        <div className="section-title">
+                          <h2>
+                            选集播放 <small>{lineEpisodes.length} 集</small>
+                          </h2>
+                          <span className="muted">点击集数即可播放</span>
+                        </div>
+                        <div className="tabs">
+                          {[...new Set(detail.movie.episodes.map((e) => e.line))].map((l) => (
+                            <button
+                              key={l}
+                              className={line === l ? 'active' : ''}
+                              onClick={() => {
+                                if (!detail.episode) {
+                                  setLine(l);
+                                  return;
+                                }
+                                const next = matchEpisode(
+                                  detail.movie.episodes.filter((e) => e.line === l),
+                                  detail.episode,
+                                  false
+                                );
+                                if (next) chooseEpisode(next, videoTime());
+                                else {
+                                  setLine(l);
+                                  notify('这条线路没有当前集，请重新选集');
+                                }
+                              }}
+                            >
+                              {l}
+                            </button>
+                          ))}
+                        </div>
+                        {!detail.movie.episodes.length ? (
+                          <Empty
+                            title="没有可直接播放的地址"
+                            description="此资源可能需要额外解析，请尝试其他订阅源。"
+                          />
+                        ) : (
+                          <Episodes
+                            key={line}
+                            episodes={lineEpisodes}
+                            active={detail.episode}
+                            choose={chooseEpisode}
+                          />
+                        )}
+                      </section>
+                    )}
+                  </div>
                 </>
               )}
             </>
           ) : view === 'library' ? (
             <>
-              {sectionHeading(
-                'A LITTLE TIME FOR YOURSELF',
-                '今天，想看点什么？',
-                '从你的订阅中，找到下一段好故事。',
-              )}
-              {!!library.history.length && (
+              {section === 'home' && !!library.history.length && (
                 <section className="continue-section">
                   <div className="section-title">
-                    <h2>接着上次的故事</h2>
+                    <h2>继续观看</h2>
                     <button className="text-button" onClick={() => navigate('history')}>
                       全部历史
                       <ArrowRight size={15} />
@@ -733,7 +945,7 @@ export default function App() {
                                   logo: h.movie.poster,
                                   group: '直播',
                                 },
-                                h.source,
+                                h.source
                               )
                             : openMovie(h.movie, h.source, h)
                         }
@@ -765,126 +977,121 @@ export default function App() {
                   </div>
                 </section>
               )}
-              <section className="library-section">
-                <div className="section-title">
-                  <div className="title-with-icon">
-                    <span className="section-icon">
-                      <Compass size={19} />
-                    </span>
-                    <h2>发现片库</h2>
-                  </div>
-                  {selectedSource !== 'douban' && (
+              {selectedSource !== 'douban' && (
+                <section className="library-section">
+                  <div className="section-title">
+                    <button className="back-button" onClick={() => navigate('library')}>
+                      返回片库
+                    </button>
                     <button
                       className="icon-button"
                       aria-label="刷新片库"
                       onClick={() => setBrowseRun((x) => x + 1)}
                       disabled={loading}
                     >
-                      <RefreshCw size={17} className={loading ? 'spinning' : ''} />
+                      <RefreshCw size={17} />
                     </button>
-                  )}
-                </div>
-                <div className="library-toolbar">
-                  <div className="source-select">
-                    <Layers size={16} />
-                    <select
-                      aria-label="选择点播源"
-                      value={selectedSource}
-                      onChange={(e) => {
-                        setSelectedSource(e.target.value);
-                        setPage(1);
-                        setCategory('');
-                      }}
-                    >
-                      <option value="douban">豆瓣推荐</option>
-                      {enabledCMS.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown size={14} />
                   </div>
-                  {selectedSource !== 'douban' && (
-                    <div className="tabs category-tabs">
-                      <button
-                        className={!category ? 'active' : ''}
-                        onClick={() => {
-                          setCategory('');
+                  <div className="library-toolbar">
+                    <div className="source-select">
+                      <Layers size={16} />
+                      <select
+                        aria-label="选择点播源"
+                        value={selectedSource}
+                        onChange={(e) => {
+                          setSelectedSource(e.target.value);
                           setPage(1);
+                          setCategory('');
                         }}
                       >
-                        全部
-                      </button>
-                      {categories
-                        .filter((c) => c.id !== 'all')
-                        .map((c) => (
-                          <button
-                            key={c.id}
-                            className={category === c.id ? 'active' : ''}
-                            onClick={() => {
-                              setCategory(c.id);
-                              setPage(1);
-                            }}
-                          >
-                            {c.name}
-                          </button>
+                        <option value="douban">豆瓣推荐</option>
+                        {enabledCMS.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
                         ))}
+                      </select>
+                      <ChevronDown size={14} />
+                    </div>
+                    {selectedSource !== 'douban' && (
+                      <div className="tabs category-tabs">
+                        <button
+                          className={!category ? 'active' : ''}
+                          onClick={() => {
+                            setCategory('');
+                            setPage(1);
+                          }}
+                        >
+                          全部
+                        </button>
+                        {categories
+                          .filter((c) => c.id !== 'all')
+                          .map((c) => (
+                            <button
+                              key={c.id}
+                              className={category === c.id ? 'active' : ''}
+                              onClick={() => {
+                                setCategory(c.id);
+                                setPage(1);
+                              }}
+                            >
+                              {c.name}
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                  {loading ? (
+                    <div className="skeleton-grid">
+                      {Array.from({ length: 6 }, (_, i) => (
+                        <div key={i} className="skeleton-card" />
+                      ))}
+                    </div>
+                  ) : loadError ? (
+                    <StateError text={loadError} retry={() => setBrowseRun((n) => n + 1)} />
+                  ) : !enabledCMS.length ? (
+                    <Empty
+                      title="先添加一个点播订阅"
+                      description="连接 CMS JSON 接口，即可浏览和搜索影片。"
+                    >
+                      <button className="button primary" onClick={() => setEditor(null)}>
+                        <Plus size={16} />
+                        添加订阅
+                      </button>
+                    </Empty>
+                  ) : !movies.length ? (
+                    <Empty title="这个分类还没有影片" description="试试其他分类或切换订阅源。" />
+                  ) : (
+                    <div className="movie-grid">
+                      {movies.map((m) => (
+                        <Card key={m.id} movie={m} onClick={() => source && openMovie(m, source)} />
+                      ))}
                     </div>
                   )}
-                </div>
-                {selectedSource === 'douban' ? (
-                  <Discovery onSearch={search} />
-                ) : loading ? (
-                  <div className="skeleton-grid">
-                    {Array.from({ length: 6 }, (_, i) => (
-                      <div key={i} className="skeleton-card" />
-                    ))}
-                  </div>
-                ) : loadError ? (
-                  <StateError text={loadError} retry={() => setBrowseRun((n) => n + 1)} />
-                ) : !enabledCMS.length ? (
-                  <Empty
-                    title="先添加一个点播订阅"
-                    description="连接 CMS JSON 接口，即可浏览和搜索影片。"
-                  >
-                    <button className="button primary" onClick={() => setEditor(null)}>
-                      <Plus size={16} />
-                      添加订阅
-                    </button>
-                  </Empty>
-                ) : !movies.length ? (
-                  <Empty title="这个分类还没有影片" description="试试其他分类或切换订阅源。" />
-                ) : (
-                  <div className="movie-grid">
-                    {movies.map((m) => (
-                      <Card key={m.id} movie={m} onClick={() => source && openMovie(m, source)} />
-                    ))}
-                  </div>
-                )}
-                {selectedSource !== 'douban' && pages > 1 && (
-                  <div className="pagination">
-                    <button
-                      className="button ghost"
-                      disabled={page <= 1 || loading}
-                      onClick={() => setPage((p) => p - 1)}
-                    >
-                      上一页
-                    </button>
-                    <span>
-                      {page} / {pages}
-                    </span>
-                    <button
-                      className="button ghost"
-                      disabled={page >= pages || loading}
-                      onClick={() => setPage((p) => p + 1)}
-                    >
-                      下一页
-                    </button>
-                  </div>
-                )}
-              </section>
-              {library.searches.length > 0 && (
+                  {selectedSource !== 'douban' && pages > 1 && (
+                    <div className="pagination">
+                      <button
+                        className="button ghost"
+                        disabled={page <= 1 || loading}
+                        onClick={() => setPage((p) => p - 1)}
+                      >
+                        上一页
+                      </button>
+                      <span>
+                        {page} / {pages}
+                      </span>
+                      <button
+                        className="button ghost"
+                        disabled={page >= pages || loading}
+                        onClick={() => setPage((p) => p + 1)}
+                      >
+                        下一页
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
+              {section === 'home' && library.searches.length > 0 && (
                 <section className="recent-searches">
                   <span>最近搜索</span>
                   {library.searches.slice(0, 6).map((s) => (
@@ -901,9 +1108,7 @@ export default function App() {
               {sectionHeading(
                 'FIND YOUR NEXT FAVORITE',
                 `“${keyword}” 的搜索结果`,
-                searching
-                  ? '正在为你搜索各个订阅源…'
-                  : `${totalResults} 个结果，来自 ${validSources} 个订阅源`,
+                searching ? '正在查找影片…' : `${titles.length} 部影片`,
                 searching ? (
                   <button
                     className="button ghost"
@@ -914,8 +1119,8 @@ export default function App() {
                         old.map((r) =>
                           r.status === 'loading'
                             ? { ...r, status: 'error', error: '已取消搜索' }
-                            : r,
-                        ),
+                            : r
+                        )
                       );
                     }}
                   >
@@ -926,61 +1131,35 @@ export default function App() {
                     <RefreshCw size={15} />
                     重新搜索
                   </button>
-                ),
+                )
               )}
-              <div className="search-layout">
-                <aside className="result-sources">
-                  <button
-                    className={resultSource === 'all' ? 'active' : ''}
-                    onClick={() => setResultSource('all')}
-                  >
-                    全部资源<span>{totalResults}</span>
-                  </button>
-                  {sortedResults.map((r) => (
-                    <button
-                      className={resultSource === r.source.id ? 'active' : ''}
-                      key={r.source.id}
-                      onClick={() => setResultSource(r.source.id)}
-                    >
-                      <span>{r.source.name}</span>
-                      {r.status === 'loading' ? (
-                        <LoaderCircle size={14} className="spinning" />
-                      ) : (
-                        <small>{r.status === 'error' ? '—' : r.items.length}</small>
-                      )}
-                    </button>
-                  ))}
-                </aside>
-                <div className="search-results">
-                  {selectedResults.map((r) => (
-                    <section key={r.source.id}>
-                      <div className="section-title">
-                        <h2>
-                          {r.source.name}
-                          <small>{r.items.length ? `${r.items.length} 个结果` : ''}</small>
-                        </h2>
-                        {r.status === 'loading' && <LoaderCircle size={17} className="spinning" />}
-                      </div>
-                      {r.status === 'error' ? (
-                        <p className="source-error">{r.error}</p>
-                      ) : r.items.length ? (
-                        <div className="movie-grid">
-                          {r.items.map((m) => (
-                            <Card key={m.id} movie={m} onClick={() => openMovie(m, r.source)} />
-                          ))}
-                        </div>
-                      ) : r.status === 'done' ? (
-                        <p className="source-error">没有找到匹配结果</p>
-                      ) : (
-                        <div className="loading-line" />
-                      )}
-                    </section>
-                  ))}
-                  {!results.length && (
-                    <Empty title="还没有可搜索的订阅" description="请添加或启用点播订阅后重试。" />
-                  )}
-                </div>
+              <div className="movie-grid">
+                {titles.map((group) => {
+                  const { movie, source } = group[0];
+                  return (
+                    <Card
+                      key={source.id + '|' + movie.id}
+                      movie={movie}
+                      onClick={() => {
+                        setEditions(group);
+                        void openMovie(movie, source);
+                      }}
+                    />
+                  );
+                })}
               </div>
+              {!searching && !titles.length && (
+                <Empty
+                  title={
+                    results.length && results.every((r) => r.status === 'error')
+                      ? '暂时无法连接片源'
+                      : '没有找到匹配影片'
+                  }
+                  description={
+                    results.length ? '试试其他片名或稍后重试。' : '请先在我的订阅中启用点播源。'
+                  }
+                />
+              )}
             </>
           ) : view === 'live' ? (
             <>
@@ -995,7 +1174,7 @@ export default function App() {
                 >
                   <RefreshCw size={15} />
                   刷新频道
-                </button>,
+                </button>
               )}
               <div className="live-toolbar">
                 <select
@@ -1060,7 +1239,7 @@ export default function App() {
                       .filter(
                         (c) =>
                           (liveGroup === 'all' || c.group === liveGroup) &&
-                          c.name.toLowerCase().includes(liveQuery.toLowerCase()),
+                          c.name.toLowerCase().includes(liveQuery.toLowerCase())
                       )
                       .map((c) => (
                         <button
@@ -1109,7 +1288,7 @@ export default function App() {
                     <Trash2 size={15} />
                     清空历史
                   </button>
-                ) : undefined,
+                ) : undefined
               )}
               {!library.history.length ? (
                 <Empty
@@ -1143,7 +1322,7 @@ export default function App() {
                                 logo: h.movie.poster,
                                 group: '直播',
                               },
-                              h.source,
+                              h.source
                             )
                           : openMovie(h.movie, h.source, h)
                       }
@@ -1167,7 +1346,7 @@ export default function App() {
                 <button className="button primary" onClick={() => setEditor(null)}>
                   <Plus size={17} />
                   添加订阅
-                </button>,
+                </button>
               )}
               <div className="section-title">
                 <div className="segmented">
@@ -1220,7 +1399,7 @@ export default function App() {
                               setLibrary((old) => ({
                                 ...old,
                                 sources: old.sources.map((x) =>
-                                  x.id === s.id ? { ...x, enabled: e.target.checked } : x,
+                                  x.id === s.id ? { ...x, enabled: e.target.checked } : x
                                 ),
                               }))
                             }
@@ -1238,10 +1417,10 @@ export default function App() {
                               setLiveSource(s.id);
                               navigate('live');
                             } else {
-                              setSelectedSource(s.id);
                               setCategory('');
                               setPage(1);
                               navigate('library');
+                              setSelectedSource(s.id);
                             }
                           }}
                           disabled={!s.enabled}
