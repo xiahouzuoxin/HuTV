@@ -19,6 +19,7 @@ struct StorageSettingsSections: View {
                 SettingsOption("保留订阅、历史和设置；不清理正在播放的缓冲，也不会缩小安装包。") {
                     Button("清空网络缓存") {
                         AppMaintenance.clearCache()
+            CinemaSearch.clearCache()
                         cacheBytes = AppMaintenance.cacheBytes()
                         message = "已清空 App 网络缓存。系统或播放器自行管理的缓冲不在此范围内。"
                     }
@@ -65,6 +66,7 @@ struct StorageSettingsSections: View {
     private func perform(_ selected: Action) {
         action = nil
         if selected == .preferences {
+            store.directory.enabled = true
             AppMaintenance.resetPreferences()
             message = "已恢复默认设置。"
             return
@@ -74,6 +76,7 @@ struct StorageSettingsSections: View {
             try store.clearAll()
             AppMaintenance.resetPreferences()
             AppMaintenance.clearCache()
+            CinemaSearch.clearCache()
             NotificationCenter.default.post(name: AppMaintenance.didReset, object: nil)
         } catch {
             message = "未能完成全部清理，部分数据可能已删除：\(error.localizedDescription)"

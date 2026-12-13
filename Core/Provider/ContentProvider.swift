@@ -6,6 +6,8 @@ struct MediaItem: Codable, Identifiable, Hashable, Sendable {
     let title: String
     let posterURL: URL?
     let detailID: String
+    var year: String? = nil
+    var category: String? = nil
     var rating: MediaRating? = nil
 }
 

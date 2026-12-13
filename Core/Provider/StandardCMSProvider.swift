@@ -75,7 +75,7 @@ struct StandardCMSProvider: ContentProvider {
 
     private func mediaItem(_ vod: CMSVod) -> MediaItem {
         MediaItem(id: "\(id)|\(vod.id)", sourceID: id, title: vod.name,
-                  posterURL: URL(string: vod.picture), detailID: vod.id, rating: vod.rating)
+                  posterURL: URL(string: vod.picture), detailID: vod.id, year: vod.year, category: vod.category, rating: vod.rating)
     }
 
     private func request<T: Decodable>(_ query: [String: String]) async throws -> T {

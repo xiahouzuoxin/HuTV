@@ -15,6 +15,7 @@ enum SubscriptionEditError: LocalizedError {
 @MainActor
 @Observable
 final class WarehouseStore {
+    let directory = PublicDirectory()
     private(set) var warehouses: [Warehouse] = []
     private(set) var refreshingIDs: Set<UUID> = []
     private(set) var lastPersistenceError: String?

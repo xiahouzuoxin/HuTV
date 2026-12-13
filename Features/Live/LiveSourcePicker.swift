@@ -7,6 +7,7 @@ struct LiveSourceSelection {
 }
 
 struct LiveSourcePicker: View {
+    @AppStorage("playback.autoRoute") private var automatic = true
     @Environment(\.dismiss) private var dismiss
     let channel: LiveChannel
     let source: TVBoxLive
@@ -16,6 +17,7 @@ struct LiveSourcePicker: View {
     var body: some View {
         NavigationStack {
             List {
+                Toggle("播放失败时自动换线", isOn: $automatic)
                 Section("当前频道 · \(channel.name)") {
                     ForEach(channel.streams.indices, id: \.self) { index in
                         Button {
@@ -67,7 +69,7 @@ private struct AlternateLiveSources: View {
 
     private var sources: [LiveSourceGroup] {
         var seen: Set<String> = [currentSource.url]
-        return store.warehouses.flatMap { warehouse in
+        return store.availableWarehouses.flatMap { warehouse in
             warehouse.config.lives.compactMap { source in
                 guard seen.insert(source.url).inserted else { return nil }
                 return LiveSourceGroup(id: "\(warehouse.id)/\(source.url)",
