@@ -1156,9 +1156,6 @@ img {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
-.same-name {
-  margin-left: 10px;
-}
 .episode-section {
   background: #1c1c20;
   border: 1px solid var(--border);
@@ -1924,9 +1921,6 @@ img {
   .summary {
     font-size: 11px;
     margin: 14px 0;
-  }
-  .same-name {
-    margin: 10px 0 0;
   }
   .detail-copy .button {
     font-size: 10px;
@@ -3102,10 +3096,6 @@ img {
   margin-top: 14px;
   color: #bbbcc6;
   font-size: 13px;
-}
-.source-summary .text-button {
-  color: #ff6575;
-  padding: 6px 0;
 }
 .playback-options .editions {
   flex-wrap: wrap;

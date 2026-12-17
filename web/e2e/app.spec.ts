@@ -580,7 +580,8 @@ test('single-source details keep both routing modes even with failover disabled'
   await expect(panel.locator('summary')).toContainText('手动选线');
   await panel.locator('summary').click();
   await expect(panel.getByText('暂无备用线路')).toBeVisible();
-  expect(supplement).toBe(3);
+  await expect(panel.getByText('正在匹配片源…')).toHaveCount(0);
+  await expect.poll(() => supplement).toBe(12);
   await expect(panel.locator('.editions button')).toHaveCount(1);
   await panel.getByRole('button', { name: '自动换线' }).click();
   await expect(panel.locator('summary')).toContainText('自动换线');
@@ -639,13 +640,15 @@ for (const manual of [true, false]) {
       await expect(page.locator('video')).toHaveAttribute('src', /second\.mp4/);
       await expect(panel.locator('.editions button')).toHaveCount(2);
       await expect(panel.locator('summary')).toContainText(manual ? '手动选线' : '自动换线');
-      await expect(panel.getByRole('button', { name: '查找更多片源' })).toBeVisible();
-      expect(exactQueries).toBe(3);
+      await expect.poll(() => exactQueries).toBe(12);
+      await expect(panel.getByText('正在匹配片源…')).toHaveCount(0);
     }
   );
 }
 
-test('home expands in bounded batches and search reuses all cached editions', async ({ page }) => {
+test('one expansion finds all enabled sources and search reuses cached editions', async ({
+  page,
+}) => {
   const searches: string[] = [];
   await page.route('**/HuTV/source-data/**', (r) => r.abort());
   await page.route('**/api/fetch', (r) => {
@@ -665,14 +668,14 @@ test('home expands in bounded batches and search reuses all cached editions', as
   const panel = page.locator('.playback-options');
   const versions = panel.locator('[aria-label="播放版本"] button');
   await expect(versions).toHaveCount(3);
+  await expect(page.getByRole('button', { name: '更多版本', exact: true })).toHaveCount(0);
   expect(searches.length).toBe(3);
   await panel.locator('summary').click();
-  await expect(versions).toHaveCount(8);
+  await expect(versions).toHaveCount(13);
   await panel.getByRole('button', { name: '手动选线' }).click();
   const current = await panel.locator('.editions .active').innerText();
   await panel.locator('summary').click();
   await panel.locator('summary').click();
-  await panel.getByRole('button', { name: '查找更多片源' }).click();
   await expect(versions).toHaveCount(13);
   await expect(panel.locator('.editions .active')).toHaveText(current);
   await expect(panel.locator('summary')).toContainText('手动选线');

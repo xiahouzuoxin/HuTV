@@ -242,7 +242,6 @@ export default function App() {
   const [expanded, setExpanded] = useState(false);
   const [extraVersions, setExtraVersions] = useState<Edition[]>([]);
   const [expanding, setExpanding] = useState(false);
-  const [remainingSources, setRemainingSources] = useState<Source[]>([]);
   const closeDetail = () => {
     lookup.current?.abort();
     expansion.current?.abort();
@@ -251,7 +250,6 @@ export default function App() {
     setExpanded(false);
     setExpanding(false);
     setExtraVersions([]);
-    setRemainingSources([]);
     detailController.current?.abort();
     setPending(null);
     setEditions([]);
@@ -718,34 +716,6 @@ export default function App() {
 
   // An expanded picker is a request for more choices. Keep this work scoped
   // to the detail page, independent of playback and manual source switches.
-  const extendSources = async (
-    anchor: Movie,
-    candidates: Source[],
-    c: AbortController,
-    count = 5
-  ) => {
-    if (c.signal.aborted) return;
-    const batch = candidates.slice(0, count);
-    setRemainingSources(candidates.slice(batch.length));
-    setExpanding(true);
-    try {
-      await concurrent(batch, library.settings.concurrency, c.signal, async (source) => {
-        try {
-          const items = await searchItems(source, anchor.title, c.signal);
-          if (c.signal.aborted) return;
-          const found = items
-            .filter((movie) => sameEdition(anchor, movie))
-            .map((movie) => ({ source, movie }));
-          if (found.length) setExtraVersions((old) => mergeEditions(old, found));
-        } catch {
-          // One unavailable provider must not interrupt playback.
-        }
-      });
-    } finally {
-      if (!c.signal.aborted) setExpanding(false);
-    }
-  };
-
   useEffect(() => {
     if (
       !expanded ||
@@ -782,33 +752,34 @@ export default function App() {
         source,
         items: await cachedTitle(source, anchor.title),
       }))
-    ).then((rows) => {
-      if (c.signal.aborted) return;
-      const cached = rows.flatMap(({ source, items }) =>
-        (items ?? [])
-          .filter((movie) => sameEdition(anchor, movie))
-          .map((movie) => ({ source, movie }))
-      );
-      setExtraVersions(mergeEditions(known, cached));
-      const untried = rows.filter((row) => !row.items).map((row) => row.source);
-      const preferred = ranked(untried);
-      const remaining = [...preferred, ...untried.filter((s) => !preferred.includes(s))];
-      // The single-result search already ran its own supplemental batch.
-      if (
-        smart &&
-        versions.length > 1 &&
-        versions.length + known.length + cached.length < 5 &&
-        (view === 'search'
-          ? checkedSources.current.size === 0 && results.length <= 3
-          : checkedSources.current.size <= 3) &&
-        preferred.length
-      ) {
-        void extendSources(anchor, remaining, c, Math.min(5, preferred.length));
-      } else {
-        setRemainingSources(remaining);
-        setExpanding(false);
-      }
-    });
+    )
+      .then((rows) => {
+        if (c.signal.aborted) return;
+        const cached = rows.flatMap(({ source, items }) =>
+          (items ?? [])
+            .filter((movie) => sameEdition(anchor, movie))
+            .map((movie) => ({ source, movie }))
+        );
+        setExtraVersions(mergeEditions(known, cached));
+        // Cover every enabled provider, including low-ranked sources. Only the
+        // concurrency limit applies here, not the discovery page's early exit.
+        const untried = rows.filter((row) => !row.items).map((row) => row.source);
+        return concurrent(untried, library.settings.concurrency, c.signal, async (source) => {
+          try {
+            const items = await searchItems(source, anchor.title, c.signal);
+            if (c.signal.aborted) return;
+            const found = items
+              .filter((movie) => sameEdition(anchor, movie))
+              .map((movie) => ({ source, movie }));
+            if (found.length) setExtraVersions((old) => mergeEditions(old, found));
+          } catch {
+            // One unavailable provider must not interrupt playback.
+          }
+        });
+      })
+      .finally(() => {
+        if (!c.signal.aborted) setExpanding(false);
+      });
   }, [
     expanded,
     detail,
@@ -820,7 +791,7 @@ export default function App() {
     enabledCMS,
     keyword,
     results,
-    smart,
+    library.settings.concurrency,
   ]);
 
   const selectMode = (isManual: boolean) => {
@@ -1206,21 +1177,8 @@ export default function App() {
                     <span>
                       {versions.length} 个版本 · 当前源 {lines.length} 条线路
                     </span>
-                    {expanding || matching || (view === 'search' && searching) ? (
+                    {(expanding || matching || (view === 'search' && searching)) && (
                       <span role="status">正在匹配片源…</span>
-                    ) : (
-                      remainingSources.length > 0 && (
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => {
-                            if (expansion.current)
-                              void extendSources(detail.movie, remainingSources, expansion.current);
-                          }}
-                        >
-                          查找更多片源
-                        </button>
-                      )
                     )}
                   </div>
                   <div className="tabs editions" aria-label="播放版本">
@@ -1352,15 +1310,6 @@ export default function App() {
                             {saved && resume
                               ? '继续观看 · ' + saved.name + ' ' + time(resume.position)
                               : '开始观看'}
-                          </button>
-                        )}
-                        {!detail.live && (
-                          <button
-                            className="button ghost same-name"
-                            onClick={() => search(detail.movie.title, true)}
-                          >
-                            <Search size={16} />
-                            更多版本
                           </button>
                         )}
                       </div>
