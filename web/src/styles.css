@@ -96,7 +96,7 @@ img {
 .brand img {
   width: 41px;
   height: 41px;
-  box-shadow: 0 5px 16px #168f7c20;
+  box-shadow: 0 5px 16px #e1284024;
   border-radius: 13px;
 }
 .brand > span {
@@ -2270,6 +2270,10 @@ img {
   gap: 24px;
 }
 .wordmark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
   font-size: 27px;
   letter-spacing: -1.6px;
   font-weight: 800;
@@ -3088,4 +3092,28 @@ img {
 }
 .route-mode small {
   color: #bbbcc6;
+}
+
+.source-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 14px;
+  color: #bbbcc6;
+  font-size: 13px;
+}
+.source-summary .text-button {
+  color: #ff6575;
+  padding: 6px 0;
+}
+.playback-options .editions {
+  flex-wrap: wrap;
+}
+@media (max-width: 600px) {
+  .wordmark img {
+    width: 26px;
+    height: 26px;
+  }
+  .wordmark { gap: 4px; }
 }

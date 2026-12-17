@@ -176,13 +176,26 @@ async function cached<T>(
     .catch(() => {});
   return value;
 }
+const searchKey = (s: Source, term: string) =>
+  JSON.stringify([s.id, sourceKey(s), s.requestMode, term]);
+
+// Inspect the same IndexedDB records as searchItems without initiating a network request.
+export async function cachedTitle(s: Source, term: string): Promise<Movie[] | undefined> {
+  try {
+    const hit = await (await storage()).get('cache', searchKey(s, term));
+    if (hit && Date.now() - hit.time < 6 * hour && Array.isArray(hit.value)) return hit.value;
+  } catch {
+    // Browsing also works without IndexedDB.
+  }
+}
+
 export function searchItems(
   s: Source,
   term: string,
   signal: AbortSignal,
   mode: 'match' | 'search' | 'refresh' = 'match'
 ) {
-  const key = JSON.stringify([s.id, sourceKey(s), s.requestMode, term]);
+  const key = searchKey(s, term);
   return cached<Movie[]>(
     key,
     mode === 'match' ? 6 * hour : hour / 2,

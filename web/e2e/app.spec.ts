@@ -597,6 +597,7 @@ for (const manual of [true, false]) {
     'late exact-title alternatives respect ' + (manual ? 'manual selection' : 'automatic recovery'),
     async ({ page }) => {
       let release!: () => void;
+      let exactQueries = 0;
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
@@ -606,7 +607,10 @@ for (const manual of [true, false]) {
         const url = new URL(route.request().postDataJSON().url);
         const primary = url.hostname === 'bfzyapi.com';
         const exact = url.searchParams.get('wd') === '测试电影';
-        if (exact) await gate;
+        if (exact) {
+          exactQueries++;
+          await gate;
+        }
         const movie = {
           ...fixture.list[0],
           vod_name: primary || exact || url.searchParams.has('ids') ? '测试电影' : '不相关影片',
@@ -635,6 +639,78 @@ for (const manual of [true, false]) {
       await expect(page.locator('video')).toHaveAttribute('src', /second\.mp4/);
       await expect(panel.locator('.editions button')).toHaveCount(2);
       await expect(panel.locator('summary')).toContainText(manual ? '手动选线' : '自动换线');
+      await expect(panel.getByRole('button', { name: '查找更多片源' })).toBeVisible();
+      expect(exactQueries).toBe(3);
     }
   );
 }
+
+test('home expands in bounded batches and search reuses all cached editions', async ({ page }) => {
+  const searches: string[] = [];
+  await page.route('**/HuTV/source-data/**', (r) => r.abort());
+  await page.route('**/api/fetch', (r) => {
+    const url = new URL(r.request().postDataJSON().url);
+    if (url.searchParams.has('wd')) searches.push(url.hostname);
+    return r.fulfill({
+      json: { list: [{ ...fixture.list[0], vod_name: '推荐影片', type_name: '电影' }] },
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.wordmark img')).toHaveJSProperty('complete', true);
+  await expect
+    .poll(() => page.locator('.wordmark img').evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/hutv.svg');
+  await page.locator('.poster-rail').first().getByRole('button', { name: '查看 推荐影片' }).click();
+  const panel = page.locator('.playback-options');
+  const versions = panel.locator('[aria-label="播放版本"] button');
+  await expect(versions).toHaveCount(3);
+  expect(searches.length).toBe(3);
+  await panel.locator('summary').click();
+  await expect(versions).toHaveCount(8);
+  await panel.getByRole('button', { name: '手动选线' }).click();
+  const current = await panel.locator('.editions .active').innerText();
+  await panel.locator('summary').click();
+  await panel.locator('summary').click();
+  await panel.getByRole('button', { name: '查找更多片源' }).click();
+  await expect(versions).toHaveCount(13);
+  await expect(panel.locator('.editions .active')).toHaveText(current);
+  await expect(panel.locator('summary')).toContainText('手动选线');
+  await expect(panel.getByRole('button', { name: '查找更多片源' })).toHaveCount(0);
+  expect(searches.length).toBe(13);
+  expect(new Set(searches).size).toBe(13);
+  await page.getByLabel('搜索影片').fill('推荐影片');
+  await page.getByLabel('搜索影片').press('Enter');
+  await page.getByRole('button', { name: '查看 推荐影片' }).click();
+  await panel.locator('summary').click();
+  await expect(versions).toHaveCount(13);
+  expect(searches.length).toBe(13);
+});
+
+test('home keeps matching editions from a shorter search but excludes remakes', async ({
+  page,
+}) => {
+  await page.route('**/HuTV/source-data/**', (r) => r.abort());
+  await page.route('**/api/fetch', (r) => {
+    const url = new URL(r.request().postDataJSON().url);
+    if (url.hostname === 'sdzyapi.com' && url.searchParams.get('wd') === '推荐影片')
+      return r.fulfill({ json: { list: [] } });
+    const year = url.hostname === 'sdzyapi.com' ? 2020 : 2026;
+    return r.fulfill({
+      json: {
+        list: [{ ...fixture.list[0], vod_name: '推荐影片', type_name: '电影', vod_year: year }],
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByLabel('搜索影片').fill('推荐');
+  await page.getByLabel('搜索影片').press('Enter');
+  await page.getByRole('button', { name: '查看更多结果' }).click();
+  await expect(page.getByRole('button', { name: '重新搜索' })).toBeVisible();
+  await page.getByRole('button', { name: '发现片库' }).click();
+  await page.locator('.poster-rail').first().getByRole('button', { name: '查看 推荐影片' }).click();
+  const panel = page.locator('.playback-options');
+  await panel.locator('summary').click();
+  await expect(panel.locator('.editions button')).toHaveCount(12);
+  await expect(panel.locator('.editions')).not.toContainText('2020');
+});
