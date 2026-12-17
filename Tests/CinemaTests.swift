@@ -16,6 +16,7 @@ private struct CinemaProvider: ContentProvider {
     func search(keyword: String) async throws -> [MediaItem] {
         await counter.increment()
         if keyword == "无结果" { return [] }
+        if keyword == "稀少" && !["0", "1", "9"].contains(id) { return [] }
         return [MediaItem(id: id, sourceID: id, title: keyword, posterURL: nil, detailID: "1")]
     }
     func detail(id: String) async throws -> MediaDetail { throw URLError(.badServerResponse) }
@@ -34,11 +35,12 @@ final class CinemaTests: XCTestCase {
         let cached = await counter.total()
         XCTAssertEqual(cached, 3)
         await model.start("无结果", sources: sources)
-        XCTAssertEqual(model.remaining.count, 7)
-        await model.more()
-        XCTAssertEqual(model.remaining.count, 2)
+        XCTAssertTrue(model.remaining.isEmpty)
+        await model.start("稀少", sources: sources)
+        XCTAssertEqual(model.matches.map { $0.source.id }, ["0", "1", "9"])
+        XCTAssertEqual(model.remaining.count, 5)
         let total = await counter.total()
-        XCTAssertEqual(total, 16)
+        XCTAssertEqual(total, 28)
         CinemaSearch.clearCache()
     }
 

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { defaults } from '../shared/defaults';
 import { publicSource } from '../shared/publicSources';
-import { batches, mergeSources, directoryUpdate } from '../src/lib/sourceData';
+import { batches, searchSources, mergeSources, directoryUpdate } from '../src/lib/sourceData';
 import { stations } from '../src/lib/stations';
 import { allowedURL } from '../worker/index';
 const extra = publicSource(
@@ -52,7 +52,31 @@ describe('public sources', () => {
     await expect(directoryUpdate(first, signal)).rejects.toThrow('目录版本');
     expect(first.sources).toEqual([extra]);
   });
-  it('stops at 3 or 8 and allows explicit full searches', async () => {
+  it('counts distinct source hits, exhausts sparse searches and supports full search', async () => {
+    const sources = defaults.filter((s) => s.kind === 'cms').slice(0, 13);
+    for (const [hits, all, expected] of [
+      [[0, 1, 2], false, 3],
+      [[0, 1, 9], false, 10],
+      [[0, 1], false, 13],
+      [[], false, 13],
+      [[0, 1, 2], true, 13],
+    ] as const) {
+      const seen: string[] = [];
+      const used = await searchSources(
+        sources,
+        2,
+        new AbortController().signal,
+        async (source) => {
+          seen.push(source.id);
+          return hits.some((index) => sources[index] === source);
+        },
+        all
+      );
+      expect(used).toBe(expected);
+      expect(seen).toEqual(sources.slice(0, expected).map((s) => s.id));
+    }
+  });
+  it('keeps the initial playback matching budget', async () => {
     for (const [enough, all, total] of [
       [true, false, 3],
       [false, false, 8],

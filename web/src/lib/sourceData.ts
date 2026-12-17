@@ -127,6 +127,31 @@ export function ranked(sources: Source[], auto = true) {
   const ready = sources.filter((s) => (health.get(sourceKey(s))?.retryAt ?? 0) <= Date.now());
   return [...(ready.length ? ready : sources)].sort((a, b) => score(b) - score(a));
 }
+export function searchOrder(sources: Source[]) {
+  const preferred = ranked(sources);
+  const ready = new Set(preferred);
+  return [...preferred, ...sources.filter((s) => !ready.has(s))];
+}
+
+export async function searchSources(
+  sources: Source[],
+  limit: number,
+  signal: AbortSignal,
+  work: (source: Source) => Promise<boolean>,
+  all: boolean
+) {
+  let used = 0;
+  // Each parallel task fills one hit, replacing empty or failed sources immediately.
+  const targets = all ? sources : sources.slice(0, 3);
+  await concurrent(targets, limit, signal, async () => {
+    while (!signal.aborted && used < sources.length) {
+      const found = await work(sources[used++]);
+      if (found || all) return;
+    }
+  });
+  return used;
+}
+
 export async function batches(
   sources: Source[],
   limit: number,
