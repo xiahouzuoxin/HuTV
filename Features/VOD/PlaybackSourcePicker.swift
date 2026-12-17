@@ -11,6 +11,7 @@ struct PlaybackSourceSelection {
 
 struct PlaybackSourcePicker: View {
     @Binding var automatic: Bool
+    let options: PlaybackOptions
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
     let source: TVBoxSite
@@ -26,7 +27,20 @@ struct PlaybackSourcePicker: View {
     var body: some View {
         NavigationStack {
             List {
-                Toggle("播放失败时自动换线", isOn: $automatic)
+                Section {
+                    HStack {
+                        Text("播放选项")
+                        Spacer()
+                        RefreshPlaybackSources(options: options) {}
+                    }.buttonStyle(.borderless)
+                    Picker("选线模式", selection: $automatic) {
+                        Text("自动换线").tag(true)
+                        Text("手动选线").tag(false)
+                    }.pickerStyle(.segmented)
+                    if !options.status.isEmpty {
+                        Text(options.status).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     Toggle("保留当前播放进度", isOn: $keepPosition)
                 } footer: {
@@ -44,7 +58,13 @@ struct PlaybackSourcePicker: View {
                                              current: current, keepPosition: $keepPosition, onSelect: onSelect)
                     }
                 }
-                Section("其他订阅源") {
+                Section("其他播放源") {
+                    ForEach((options.editions ?? []).filter { $0.id != item.id }) { candidate in
+                        NavigationLink(candidate.source.title) {
+                            AlternateSourceDetail(provider: candidate.source.provider, item: candidate.item, current: current,
+                                                  keepPosition: $keepPosition, onSelect: onSelect)
+                        }
+                    }
                     NavigationLink("搜索其他源中的同名影片") {
                         AlternateSourceSearch(title: item.title, current: current,
                                               keepPosition: $keepPosition, onSelect: onSelect)
@@ -52,6 +72,7 @@ struct PlaybackSourcePicker: View {
                 }
             }
             .navigationTitle("切换源")
+            .onAppear { options.request() }
             .task(id: refreshID) {
                 loading = true; refreshError = nil
                 defer { loading = false }
@@ -214,5 +235,24 @@ private struct AlternateSourceDetail: View {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
+    }
+}
+
+struct RefreshPlaybackSources: View {
+    let options: PlaybackOptions
+    let onRefresh: () -> Void
+
+    var body: some View {
+        Button {
+            onRefresh()
+            options.request(refresh: true)
+        } label: {
+            Group {
+                if options.busy { ProgressView().controlSize(.small) }
+                else { Image(systemName: "arrow.clockwise") }
+            }.frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .disabled(options.busy)
+        .accessibilityLabel(options.busy ? "正在匹配片源" : "刷新全部片源")
     }
 }

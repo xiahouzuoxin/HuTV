@@ -72,7 +72,14 @@ protocol ContentProvider: Sendable {
     func categories() async throws -> [MediaCategory]
     func items(categoryID: String?, page: Int) async throws -> [MediaItem]
     func search(keyword: String) async throws -> [MediaItem]
+    func search(keyword: String, refresh: Bool) async throws -> [MediaItem]
     func detail(id: String) async throws -> MediaDetail
+}
+
+extension ContentProvider {
+    func search(keyword: String, refresh: Bool) async throws -> [MediaItem] {
+        try await search(keyword: keyword)
+    }
 }
 
 enum ContentProviderFactory {

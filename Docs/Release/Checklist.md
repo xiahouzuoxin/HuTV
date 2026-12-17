@@ -3,7 +3,7 @@
 ## GitHub 侧载版本
 
 1. 在 `project.yml` 和 `App/Info.plist` 同步更新版本号和构建号，保留应用标识。
-2. 新建对应的版本说明，例如 [v1.1.0](v1.1.0.md)，更新 `Docs/Release/current.txt` 中的版本号，不带 v 前缀。
+2. 新建对应的版本说明，例如 [v1.2.0](v1.2.0.md)，更新 `Docs/Release/current.txt` 中的版本号，不带 v 前缀。
 3. 合并前确认 Check iOS 通过。版本文件合入 main 后，[Release iOS](https://github.com/xiahouzuoxin/HuTV/actions/workflows/release-ios.yml) 构建未签名 arm64 IPA，检查版本、应用标识和资源，将安装包与 SHA-256 文件上传到草稿，回读校验通过后发布。
 4. 核对标签指向发布提交，下载两份附件，运行 `shasum -a 256 -c HuTV.ipa.sha256`。同一提交可重跑失败的流程，已发布版本不能覆盖。
 
