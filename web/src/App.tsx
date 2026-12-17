@@ -2,6 +2,8 @@ import { DirectoryPanel } from './components/DirectoryPanel';
 import { useDirectory } from './lib/useDirectory';
 import {
   batches,
+  searchOrder,
+  searchSources,
   ranked,
   mergeSources,
   searchItems,
@@ -340,11 +342,10 @@ export default function App() {
     setSearching(true);
 
     const all = scope !== 'auto' || !smart;
-    const sources = ranked(enabledCMS, !all);
+    const sources = all ? enabledCMS : searchOrder(enabledCMS);
     setMore(false);
-    let hits = 0;
     setResults(sources.map((source) => ({ source, items: [], status: 'loading' })));
-    batches(
+    searchSources(
       sources,
       library.settings.concurrency,
       c.signal,
@@ -356,11 +357,11 @@ export default function App() {
             c.signal,
             scope === 'refresh' ? 'refresh' : 'search'
           );
-          if (items.length) hits++;
           if (!c.signal.aborted)
             setResults((old) =>
               old.map((r) => (r.source.id === source.id ? { source, items, status: 'done' } : r))
             );
+          return items.length > 0;
         } catch (e) {
           if (!c.signal.aborted)
             setResults((old) =>
@@ -370,9 +371,9 @@ export default function App() {
                   : r
               )
             );
+          return false;
         }
       },
-      () => hits >= 2,
       all
     ).then((used) => {
       if (c.signal.aborted) return;

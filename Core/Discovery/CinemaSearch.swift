@@ -65,6 +65,15 @@ final class CinemaSearch {
         keyword = text
         remaining = sources
         let current = run
+        if !matching {
+            var hits = 0
+            while hits < 3 && !remaining.isEmpty {
+                await more(count: 3 - hits)
+                guard current == run, !Task.isCancelled else { return }
+                hits = Set(matches.map { $0.source.id }).count
+            }
+            return
+        }
         await more(count: 3)
         guard current == run, !Task.isCancelled else { return }
         if matches.filter({ CinemaMatch.normalize($0.item.title) == CinemaMatch.normalize(text) }).count < 2 {
