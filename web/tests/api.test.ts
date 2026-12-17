@@ -100,3 +100,14 @@ describe('mobile fullscreen fallback', () => {
     expect(await enterFullscreen({} as HTMLElement, {} as HTMLVideoElement)).toBe('viewport');
   });
 });
+
+it('forces fresh network reads only when explicitly requested', async () => {
+  const fetcher = vi.fn().mockImplementation(async () => new Response('ok'));
+  vi.stubGlobal('fetch', fetcher);
+  await fetchText(url, undefined, 'direct');
+  await fetchText(url, undefined, 'direct', true);
+  await fetchText(url, undefined, 'proxy', true);
+  expect(fetcher.mock.calls[0][1].cache).toBeUndefined();
+  expect(fetcher.mock.calls[1][1].cache).toBe('no-store');
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({url, refresh: true});
+});

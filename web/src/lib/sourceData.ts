@@ -204,7 +204,7 @@ export function searchItems(
     async () => {
       const start = performance.now();
       try {
-        const { items } = await cms(s, 'search', { wd: term }, signal);
+        const { items } = await cms(s, 'search', { wd: term }, signal, mode === 'refresh');
         observe(
           s,
           'search',

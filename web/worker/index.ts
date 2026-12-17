@@ -99,6 +99,7 @@ export async function handleAPI(request: Request, env: Env): Promise<Response | 
     const signal = AbortSignal.timeout(15000);
     for (let i = 0; i < 4; i++) {
       upstream = await fetch(target, {
+        ...(body.refresh === true ? { cache: 'no-store' as const } : {}),
         headers: {
           Accept: 'application/json, text/plain, application/vnd.apple.mpegurl',
           'User-Agent': 'HuTV-Web/0.1',
