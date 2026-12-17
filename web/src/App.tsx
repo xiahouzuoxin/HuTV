@@ -798,7 +798,9 @@ export default function App() {
         smart &&
         versions.length > 1 &&
         versions.length + known.length + cached.length < 5 &&
-        checkedSources.current.size <= 3 &&
+        (view === 'search'
+          ? checkedSources.current.size === 0 && results.length <= 3
+          : checkedSources.current.size <= 3) &&
         preferred.length
       ) {
         void extendSources(anchor, remaining, c, Math.min(5, preferred.length));
