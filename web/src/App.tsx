@@ -239,6 +239,9 @@ export default function App() {
   const scroll = useRef(0);
   const checkedSources = useRef(new Set<string>());
   const expansion = useRef<AbortController | null>(null);
+  const optionsPanel = useRef<HTMLDetailsElement>(null);
+  const [refreshed, setRefreshed] = useState<Edition[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [extraVersions, setExtraVersions] = useState<Edition[]>([]);
   const [expanding, setExpanding] = useState(false);
@@ -250,6 +253,8 @@ export default function App() {
     setExpanded(false);
     setExpanding(false);
     setExtraVersions([]);
+    setRefreshed(null);
+    setRefreshing(false);
     detailController.current?.abort();
     setPending(null);
     setEditions([]);
@@ -666,10 +671,9 @@ export default function App() {
   }, [selectedResult, results]);
   const versions = useMemo(() => {
     if (!detail || detail.live) return [];
-    return mergeEditions(editions, resultEditions, extraVersions, [
-      { movie: detail.movie, source: detail.source },
-    ]);
-  }, [editions, resultEditions, extraVersions, detail?.source, detail?.movie]);
+    const matches = refreshed ?? mergeEditions(editions, resultEditions, extraVersions);
+    return mergeEditions(matches, [{ movie: detail.movie, source: detail.source }]);
+  }, [refreshed, editions, resultEditions, extraVersions, detail?.source, detail?.movie]);
 
   // A keyword search can stop on two unrelated hits. Only supplement a lone
   // result, after the original batch settles. Never fan out to every provider.
@@ -793,6 +797,46 @@ export default function App() {
     results,
     library.settings.concurrency,
   ]);
+
+  const refreshSources = async () => {
+    if (!detail || detail.live || refreshing || !enabledCMS.length) return;
+    const anchor = detail.movie;
+    expansion.current?.abort();
+    const c = new AbortController();
+    expansion.current = c;
+    setExpanding(false);
+    setRefreshing(true);
+    if (optionsPanel.current) optionsPanel.current.open = true;
+    // Replace each successful provider's old results, even if now empty.
+    // Preserve a failed provider's last known matches and the active player.
+    const failed = new Set<string>();
+    const found = new Map<string, Edition[]>();
+    try {
+      await concurrent(enabledCMS, library.settings.concurrency, c.signal, async (source) => {
+        try {
+          const items = await searchItems(source, anchor.title, c.signal, 'refresh');
+          found.set(
+            source.id,
+            items.filter((movie) => sameEdition(anchor, movie)).map((movie) => ({ source, movie }))
+          );
+        } catch {
+          failed.add(source.id);
+        }
+      });
+      if (c.signal.aborted) return;
+      const updated = enabledCMS.flatMap(
+        (source) => found.get(source.id) ?? versions.filter((v) => v.source.id === source.id)
+      );
+      setRefreshed(mergeEditions(updated));
+      notify(
+        failed.size
+          ? '已查询全部片源，' + failed.size + ' 个查询失败，保留上次结果'
+          : '已刷新 ' + enabledCMS.length + ' 个片源'
+      );
+    } finally {
+      if (!c.signal.aborted) setRefreshing(false);
+    }
+  };
 
   const selectMode = (isManual: boolean) => {
     setManual(isManual);
@@ -1140,102 +1184,126 @@ export default function App() {
                 />
               )}
               {!detail.live && (
-                <details
-                  className="playback-options"
-                  onToggle={(e) => setExpanded(e.currentTarget.open)}
-                >
-                  <summary>
-                    播放选项 <small>{manual ? '手动选线' : '自动换线'}</small>
-                    <ChevronDown size={15} />
-                  </summary>
-                  <div className="tabs route-mode" role="group" aria-label="选线模式">
-                    <button
-                      className={manual ? '' : 'active'}
-                      aria-pressed={!manual}
-                      onClick={() => selectMode(false)}
-                    >
-                      自动换线
-                    </button>
-                    <button
-                      className={manual ? 'active' : ''}
-                      aria-pressed={manual}
-                      onClick={() => selectMode(true)}
-                    >
-                      手动选线
-                    </button>
-                    {versions.length === 1 && lines.length <= 1 && (
-                      <small role="status">
-                        {matching || expanding || (view === 'search' && searching)
-                          ? '正在查找备用片源…'
-                          : detailLoading
-                          ? '正在加载线路…'
-                          : '暂无备用线路'}
-                      </small>
-                    )}
-                  </div>
-                  <div className="source-summary">
-                    <span>
-                      {versions.length} 个版本 · 当前源 {lines.length} 条线路
-                    </span>
-                    {(expanding || matching || (view === 'search' && searching)) && (
-                      <span role="status">正在匹配片源…</span>
-                    )}
-                  </div>
-                  <div className="tabs editions" aria-label="播放版本">
-                    <span>播放源</span>
-                    {versions.map(({ source, movie }) => (
+                <div className="vod-options">
+                  <button
+                    type="button"
+                    className="refresh-sources"
+                    aria-label="刷新全部片源"
+                    title="跳过缓存，重新匹配全部点播源"
+                    aria-busy={refreshing}
+                    disabled={
+                      refreshing ||
+                      detailLoading ||
+                      matching ||
+                      (view === 'search' && searching) ||
+                      !enabledCMS.length
+                    }
+                    onClick={refreshSources}
+                  >
+                    <RefreshCw size={16} className={refreshing ? 'spinning' : ''} />
+                    {refreshing ? '刷新中' : '刷新'}
+                  </button>
+                  <details
+                    ref={optionsPanel}
+                    className="playback-options"
+                    onToggle={(e) => setExpanded(e.currentTarget.open)}
+                  >
+                    <summary>
+                      播放选项 <small>{manual ? '手动选线' : '自动换线'}</small>
+                      <ChevronDown size={15} />
+                    </summary>
+                    <div className="tabs route-mode" role="group" aria-label="选线模式">
                       <button
-                        key={source.id + '|' + movie.id}
-                        aria-pressed={
-                          detail.source.id === source.id && detail.movie.id === movie.id
-                        }
-                        className={
-                          detail.source.id === source.id && detail.movie.id === movie.id
-                            ? 'active'
-                            : ''
-                        }
-                        onClick={() => {
-                          if (detail.source.id !== source.id || detail.movie.id !== movie.id)
-                            void openMovie(movie, source, undefined, true);
-                          else selectMode(true);
-                        }}
+                        className={manual ? '' : 'active'}
+                        aria-pressed={!manual}
+                        onClick={() => selectMode(false)}
                       >
-                        {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
+                        自动换线
                       </button>
-                    ))}
-                  </div>
-
-                  {lines.length > 1 && (
-                    <div className="tabs editions stream-lines" aria-label="播放线路">
-                      <span>线路</span>
-                      {lines.map((l) => (
+                      <button
+                        className={manual ? 'active' : ''}
+                        aria-pressed={manual}
+                        onClick={() => selectMode(true)}
+                      >
+                        手动选线
+                      </button>
+                      {versions.length === 1 && lines.length <= 1 && (
+                        <small role="status">
+                          {refreshing || matching || expanding || (view === 'search' && searching)
+                            ? '正在查找备用片源…'
+                            : detailLoading
+                            ? '正在加载线路…'
+                            : '暂无备用线路'}
+                        </small>
+                      )}
+                    </div>
+                    <div className="source-summary">
+                      <span>
+                        {versions.length} 个版本 · 当前源 {lines.length} 条线路
+                      </span>
+                      {(refreshing ||
+                        expanding ||
+                        matching ||
+                        (view === 'search' && searching)) && (
+                        <span role="status">正在匹配片源…</span>
+                      )}
+                    </div>
+                    <div className="tabs editions" aria-label="播放版本">
+                      <span>播放源</span>
+                      {versions.map(({ source, movie }) => (
                         <button
-                          key={l}
-                          className={line === l ? 'active' : ''}
+                          key={source.id + '|' + movie.id}
+                          aria-pressed={
+                            detail.source.id === source.id && detail.movie.id === movie.id
+                          }
+                          className={
+                            detail.source.id === source.id && detail.movie.id === movie.id
+                              ? 'active'
+                              : ''
+                          }
                           onClick={() => {
-                            selectMode(true);
-                            if (!detail.episode) {
-                              setLine(l);
-                              return;
-                            }
-                            const next = matchEpisode(
-                              detail.movie.episodes.filter((e) => e.line === l),
-                              detail.episode,
-                              false
-                            );
-                            if (next) chooseEpisode(next, videoTime());
-                            else {
-                              setLine(l);
-                              notify('这条线路没有当前集，请重新选集');
-                            }
+                            if (detail.source.id !== source.id || detail.movie.id !== movie.id)
+                              void openMovie(movie, source, undefined, true);
+                            else selectMode(true);
                           }}
                         >
-                          {l}
+                          {[movie.year, movie.category, source.name].filter(Boolean).join(' · ')}
                         </button>
                       ))}
                     </div>
-                  )}
-                </details>
+
+                    {lines.length > 1 && (
+                      <div className="tabs editions stream-lines" aria-label="播放线路">
+                        <span>线路</span>
+                        {lines.map((l) => (
+                          <button
+                            key={l}
+                            className={line === l ? 'active' : ''}
+                            onClick={() => {
+                              selectMode(true);
+                              if (!detail.episode) {
+                                setLine(l);
+                                return;
+                              }
+                              const next = matchEpisode(
+                                detail.movie.episodes.filter((e) => e.line === l),
+                                detail.episode,
+                                false
+                              );
+                              if (next) chooseEpisode(next, videoTime());
+                              else {
+                                setLine(l);
+                                notify('这条线路没有当前集，请重新选集');
+                              }
+                            }}
+                          >
+                            {l}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </details>
+                </div>
               )}
               {detailLoading ? (
                 <div className="loading-state">

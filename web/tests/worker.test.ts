@@ -98,3 +98,13 @@ describe('bounded source proxy', () => {
     await expect(boundedText(new Response(body))).rejects.toThrow('5 MB');
   });
 });
+
+it('bypasses the upstream cache only on explicit source refresh', async () => {
+  const fetcher = vi.fn().mockImplementation(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetcher);
+  const url = 'https://bfzyapi.com/api.php/provide/vod/?ac=detail&wd=movie';
+  await worker.fetch(req({ url }), {});
+  await worker.fetch(req({ url, refresh: true }), {});
+  expect(fetcher.mock.calls[0][1].cache).toBeUndefined();
+  expect(fetcher.mock.calls[1][1].cache).toBe('no-store');
+});

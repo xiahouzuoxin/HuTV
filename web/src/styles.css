@@ -3107,3 +3107,42 @@ img {
   }
   .wordmark { gap: 4px; }
 }
+.vod-options {
+  position: relative;
+  margin: 12px 0;
+}
+.vod-options .playback-options {
+  margin: 0;
+}
+.vod-options summary {
+  min-height: 44px;
+  max-width: calc(100% - 90px);
+}
+.refresh-sources {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  color: #ff6575;
+  font-size: 14px;
+  border-radius: 9px;
+  background: #1c1c20;
+}
+.refresh-sources:hover:not(:disabled) {
+  background: #41212a;
+}
+.refresh-sources:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+@media (max-width: 380px) {
+  .vod-options summary {
+    font-size: 14px;
+    gap: 6px;
+    padding-inline: 9px;
+  }
+}

@@ -2,7 +2,7 @@ import { readBoundedText } from '../../shared/bounded';
 import { requestMode, type RequestMode, type Source } from '../../shared/types';
 import { parseCMS } from './model';
 export type CMSOperation = 'browse' | 'categories' | 'search' | 'detail';
-async function directText(url: string, signal: AbortSignal | undefined, timeout: number) {
+async function directText(url: string, signal: AbortSignal | undefined, timeout: number, refresh: boolean) {
   if (
     typeof location !== 'undefined' &&
     location.protocol === 'https:' &&
@@ -10,6 +10,7 @@ async function directText(url: string, signal: AbortSignal | undefined, timeout:
   )
     throw Error('HTTPS 页面不能直连 HTTP 订阅，请使用服务器代理');
   const response = await fetch(url, {
+    ...(refresh ? { cache: 'no-store' as const } : {}),
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]),
@@ -17,11 +18,11 @@ async function directText(url: string, signal: AbortSignal | undefined, timeout:
   if (!response.ok) throw Error(`直连失败（HTTP ${response.status}）`);
   return readBoundedText(response);
 }
-async function proxyText(url: string, signal?: AbortSignal) {
+async function proxyText(url: string, signal: AbortSignal | undefined, refresh: boolean) {
   const response = await fetch('/api/fetch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify(refresh ? { url, refresh } : { url }),
     signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(20000)]),
   });
   if (response.ok) return readBoundedText(response);
@@ -32,13 +33,14 @@ export async function fetchText(
   url: string,
   signal?: AbortSignal,
   mode: RequestMode = 'auto',
+  refresh = false,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
   try {
     const selected = requestMode(mode);
-    if (selected === 'proxy') return await proxyText(url, signal);
+    if (selected === 'proxy') return await proxyText(url, signal, refresh);
     try {
-      return await directText(url, signal, selected === 'auto' ? 6000 : 20000);
+      return await directText(url, signal, selected === 'auto' ? 6000 : 20000, refresh);
     } catch (error) {
       if (signal?.aborted) throw error;
       if (selected === 'direct')
@@ -48,7 +50,7 @@ export async function fetchText(
             : '浏览器直连失败：请检查网络、跨域设置或改用服务器代理',
         );
     }
-    return await proxyText(url, signal);
+    return await proxyText(url, signal, refresh);
   } catch (error) {
     if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
     throw error;
@@ -59,11 +61,12 @@ export async function cms(
   op: CMSOperation,
   params: Record<string, string> = {},
   signal?: AbortSignal,
+  refresh = false,
 ) {
   const url = new URL(source.url);
   url.searchParams.set('ac', op === 'categories' ? 'list' : 'detail');
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-  return parseCMS(JSON.parse(await fetchText(url.href, signal, source.requestMode)), source.id);
+  return parseCMS(JSON.parse(await fetchText(url.href, signal, source.requestMode, refresh)), source.id);
 }
 export async function concurrent<T>(
   values: T[],

@@ -717,3 +717,60 @@ test('home keeps matching editions from a shorter search but excludes remakes', 
   await expect(panel.locator('.editions button')).toHaveCount(12);
   await expect(panel.locator('.editions')).not.toContainText('2020');
 });
+
+test('refresh queries all enabled sources despite warm caches without replacing the player', async ({
+  page,
+}) => {
+  const forced: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/HuTV/source-data/**', (r) => r.abort());
+  await page.route('https://storage.googleapis.com/**', (r) => r.abort());
+  await page.route('**/api/fetch', async (route) => {
+    const data = route.request().postDataJSON();
+    const url = new URL(data.url);
+    if (data.refresh) {
+      forced.push(url.hostname);
+      expect(url.searchParams.get('wd')).toBe('测试电影');
+      await gate;
+      if (url.hostname === 'api.ffzyapi.com') return route.fulfill({ json: { list: [] } });
+      if (url.hostname === 'suoniapi.com') return route.fulfill({ status: 503, body: '{}' });
+    } else if (url.hostname === 'sdzyapi.com') {
+      return route.fulfill({ json: { list: [] } });
+    }
+    return route.fulfill({ json: fixture });
+  });
+  await page.goto('/');
+  await page.getByLabel('搜索影片').fill('测试电影');
+  await page.getByLabel('搜索影片').press('Enter');
+  await page.getByRole('button', { name: '查看 测试电影' }).click();
+  const panel = page.locator('.playback-options');
+  const refresh = page.getByRole('button', { name: '刷新全部片源' });
+  await panel.locator('summary').click();
+  const versions = panel.locator('.editions button');
+  await expect(versions).toHaveCount(12);
+  await expect(panel.getByText('正在匹配片源…')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: /闪电资源/ })).toHaveCount(0);
+  await panel.getByRole('button', { name: '手动选线' }).click();
+  await page.getByRole('button', { name: '第2集', exact: true }).click();
+  await page.locator('video').evaluate((v) => v.setAttribute('data-original', 'yes'));
+  await panel.locator('summary').click();
+  expect(forced).toHaveLength(0);
+  await refresh.click();
+  await expect(refresh).toBeDisabled();
+  await expect.poll(() => forced.length).toBe(4);
+  release();
+  await expect(refresh).toBeEnabled();
+  expect(forced).toHaveLength(13);
+  expect(new Set(forced).size).toBe(13);
+  await expect(panel.getByRole('button', { name: /闪电资源/ })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /非凡资源/ })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: /索尼资源/ })).toBeVisible();
+  await expect(page.locator('video')).toHaveAttribute('data-original', 'yes');
+  await expect(panel.locator('summary')).toContainText('手动选线');
+  await expect(page.locator('.episode-grid button.active')).toHaveText('第2集');
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
