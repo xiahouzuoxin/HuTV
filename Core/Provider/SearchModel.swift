@@ -49,7 +49,7 @@ final class SearchModel {
         searchedKeyword = ""
     }
 
-    func search(_ keyword: String, sources: [SearchSource], concurrency: Int? = nil) async {
+    func search(_ keyword: String, sources: [SearchSource], concurrency: Int? = nil, refresh: Bool = false) async {
         guard !Task.isCancelled else { return }
         let run = UUID()
         generation = run
@@ -65,7 +65,7 @@ final class SearchModel {
                     let items: [MediaItem]
                     let message: String?
                     do {
-                        items = try await source.provider.search(keyword: keyword)
+                        items = try await source.provider.search(keyword: keyword, refresh: refresh)
                         message = nil
                     } catch {
                         items = []

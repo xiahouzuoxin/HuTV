@@ -6,6 +6,10 @@ struct MediaDetailView: View {
     let item: MediaItem
     var resumeRecord: WatchRecord? = nil
     var alternatives: [CinemaMatch] = []
+    @Environment(WarehouseStore.self) private var store
+    @State private var options = PlaybackOptions()
+    @State private var optionsExpanded = false
+    private var versions: [CinemaMatch] { options.editions ?? alternatives }
     @State private var route = ""
     @State private var reversed = false
     @State private var page = 0
@@ -37,7 +41,7 @@ struct MediaDetailView: View {
     var body: some View {
         PlaybackDetailLayout(isPlaying: playback != nil, fullscreen: $isFullscreen) {
             if let playback {
-                OnDemandPlayerView(playback: playback, alternatives: alternatives, automatic: $automatic, isFullscreen: $isFullscreen, onClose: { self.playback = nil }, onSourceSelected: { selection in
+                OnDemandPlayerView(playback: playback, alternatives: versions, options: options, automatic: $automatic, isFullscreen: $isFullscreen, onClose: { self.playback = nil }, onSourceSelected: { selection in
                     preparationTask?.cancel()
                     route = selection.episode.line
                     season = selection.episode.seasonLabel
@@ -57,6 +61,12 @@ struct MediaDetailView: View {
         .onDisappear { preparationTask?.cancel() }
         .navigationTitle(activeItem.title).navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .task(id: options.revision) {
+            guard options.busy else { return }
+            let active = StandardCMSProvider(id: activeItem.sourceID, source: activeSource)
+            let current = CinemaMatch(source: SearchSource(provider: active, title: activeSource.name), item: activeItem)
+            await options.load(current: current, initial: alternatives, sources: store.cinemaSources)
+        }
         .sheet(item: $addressEpisode) { episode in
             NavigationStack {
                 Form {
@@ -123,6 +133,7 @@ struct MediaDetailView: View {
                         }
                     }
 
+                    routingSection
                     episodeSection(detail)
                 }
             } else if let errorMessage {
@@ -141,6 +152,62 @@ struct MediaDetailView: View {
         }
     }
 
+    private var routingSection: some View {
+        let line = orderedLines.contains(route) ? route : orderedLines.first ?? ""
+        return Section {
+            HStack {
+                Button {
+                    optionsExpanded.toggle()
+                    if optionsExpanded { options.request() }
+                } label: {
+                    HStack {
+                        Text("播放选项")
+                        Text(automatic ? "自动换线" : "手动选线").font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: optionsExpanded ? "chevron.up" : "chevron.down").font(.caption)
+                    }
+                }
+                Spacer()
+                RefreshPlaybackSources(options: options) { optionsExpanded = true }
+            }.buttonStyle(.borderless)
+            if optionsExpanded, let detail {
+                Picker("选线模式", selection: $automatic) {
+                    Text("自动换线").tag(true)
+                    Text("手动选线").tag(false)
+                }.pickerStyle(.segmented)
+                if !options.status.isEmpty {
+                    Text(options.status).font(.footnote).foregroundStyle(.secondary)
+                }
+                if versions.count > 1 {
+                    Menu {
+                        ForEach(versions) { match in
+                            Button(match.source.title) { switchProvider(match) }
+                                .disabled(match.item.id == activeItem.id)
+                        }
+                    } label: { LabeledContent("播放源", value: activeSource.name) }
+                }
+                else { LabeledContent("播放源", value: activeSource.name) }
+                if orderedLines.isEmpty { Text("暂无播放线路，请尝试其他片源。").foregroundStyle(.secondary) }
+                Picker("播放线路", selection: Binding(get: { line }, set: { value in
+                    automatic = false
+                    route = value
+                    season = ""
+                    page = 0
+                    if let playback {
+                        guard let next = detail.episodes.first(where: {
+                            $0.line == value && $0.episodeKey == playback.queue.current.episodeKey && $0.isDirectMedia
+                        }) else {
+                            playbackError = "目标线路没有当前集，请手动选集。"
+                            return
+                        }
+                        play(next, startPosition: playback.position)
+                    }
+                })) {
+                    ForEach(orderedLines, id: \.self) { Text($0).tag($0) }
+                }
+            }
+        }
+    }
+
     private func episodeSection(_ detail: MediaDetail) -> some View {
         let line = orderedLines.contains(route) ? route : orderedLines.first ?? ""
         let all = detail.episodes.filter { $0.line == line }
@@ -152,33 +219,6 @@ struct MediaDetailView: View {
         let pages = max(1, (ordered.count + 35) / 36)
         let offset = min(page, pages - 1) * 36
         return Section {
-            Toggle("播放失败时自动换线", isOn: $automatic)
-            if alternatives.count > 1 {
-                Menu {
-                    ForEach(alternatives) { match in
-                        Button(match.source.title) { switchProvider(match) }
-                            .disabled(match.item.id == activeItem.id)
-                    }
-                } label: { LabeledContent("播放源", value: activeSource.name) }
-            }
-            if orderedLines.isEmpty { Text("暂无播放线路，请尝试其他片源。").foregroundStyle(.secondary) }
-            Picker("播放线路", selection: Binding(get: { line }, set: { value in
-                automatic = false
-                route = value
-                season = ""
-                page = 0
-                if let playback {
-                    guard let next = detail.episodes.first(where: {
-                        $0.line == value && $0.episodeKey == playback.queue.current.episodeKey && $0.isDirectMedia
-                    }) else {
-                        playbackError = "目标线路没有当前集，请手动选集。"
-                        return
-                    }
-                    play(next, startPosition: playback.position)
-                }
-            })) {
-                ForEach(orderedLines, id: \.self) { Text($0).tag($0) }
-            }
             if seasons.count > 1 {
                 Picker("分季", selection: Binding(get: { currentSeason }, set: { season = $0; page = 0 })) {
                     ForEach(seasons, id: \.self) { Text($0).tag($0) }
@@ -348,6 +388,7 @@ private struct OnDemandPlayerView: View {
     @Environment(HistoryStore.self) private var history
     @Bindable var playback: OnDemandPlaybackSession
     let alternatives: [CinemaMatch]
+    let options: PlaybackOptions
     @Binding var automatic: Bool
     @State private var attempted = Set<String>()
     @State private var failure: UUID?
@@ -402,12 +443,12 @@ private struct OnDemandPlayerView: View {
         }
         .onChange(of: run) { finished = false; failure = nil }
         .onChange(of: episode.episodeKey) { attempted.removeAll() }
-        .task(id: failure) {
-            if failure == run { await failover(run, episode: episode) }
+        .task(id: "\(failure?.uuidString ?? "")|\(options.busy)") {
+            if failure == run && !options.busy { await failover(run, episode: episode) }
         }
         .onDisappear { history.flushPending() }
         .sheet(isPresented: $showingSourcePicker) {
-            PlaybackSourcePicker(automatic: $automatic, item: playback.item, source: playback.source,
+            PlaybackSourcePicker(automatic: $automatic, options: options, item: playback.item, source: playback.source,
                                  episodes: playback.allEpisodes, current: playback.queue.current) { selection in
                 automatic = false
                 attempted.removeAll()

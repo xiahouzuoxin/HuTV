@@ -1,6 +1,6 @@
 # HuTV 签名到期与 Mac / Windows 刷新指南
 
-[下载最新 IPA 和 SHA-256 文件](https://github.com/xiahouzuoxin/HuTV/releases/latest) · [查看版本说明](Release/v1.1.0.md)
+[下载最新 IPA 和 SHA-256 文件](https://github.com/xiahouzuoxin/HuTV/releases/latest) · [查看版本说明](Release/v1.2.0.md)
 
 签名工具说明核对日期：2026-10-31。HuTV 支持 Xcode 真机安装，也提供供 Sideloadly 重新签名的 arm64 IPA 打包脚本。脚本不登录 Apple ID、不执行签名或配置自动续签；这些由签名工具完成。
 

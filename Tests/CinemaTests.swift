@@ -84,3 +84,52 @@ final class CinemaTests: XCTestCase {
         XCTAssertFalse(PublicDirectory.accepts(.init(name: "恶意", url: "https://example.org/live"), live: true))
     }
 }
+
+private actor RefreshCMSClient: HTTPDataLoading {
+    private var requests: [URLRequest] = []
+    func captured() -> [URLRequest] { requests }
+    func data(for request: URLRequest, maximumBytes: Int, additionalValidStatusCodes: Set<Int>) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let fresh = request.cachePolicy == .reloadIgnoringLocalCacheData
+        let empty = fresh && request.url?.host == "s2.example.org"
+        let body = empty ? #"{"list":[]}"# : #"{"list":[{"vod_id":"1","vod_name":"电影","vod_year":"2026","type_name":"电影"},{"vod_id":"2","vod_name":"电影","vod_year":"1999","type_name":"电影"}]}"#
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+extension CinemaTests {
+    @MainActor func testPlaybackOptionsRefreshIncludesCurrentSourceAndReplacesResults() async throws {
+        CinemaSearch.clearCache()
+        defer { CinemaSearch.clearCache() }
+        let client = RefreshCMSClient()
+        let sources = (0..<13).map { i -> SearchSource in
+            let site = TVBoxSite(key: "cms", name: "源", api: "https://s\(i).example.org/api")
+            return SearchSource(provider: StandardCMSProvider(id: "s\(i)", source: site, client: client), title: "源")
+        }
+        let search = CinemaSearch()
+        await search.start("电影", sources: sources)
+        let current = try XCTUnwrap(search.matches.first)
+        let options = PlaybackOptions()
+        options.request()
+        await options.load(current: current, initial: search.matches, sources: sources)
+        XCTAssertEqual(options.editions?.count, 13)
+        options.request()
+        XCTAssertFalse(options.busy)
+        let initial = await client.captured()
+        XCTAssertEqual(initial.count, 13)
+        options.request(refresh: true)
+        options.request(refresh: true)
+        XCTAssertEqual(options.revision, 2)
+        await options.load(current: current, initial: search.matches, sources: sources)
+        let all = await client.captured()
+        XCTAssertEqual(all.count, 26)
+        XCTAssertEqual(Set(all.suffix(13).compactMap { $0.url?.host }).count, 13)
+        XCTAssertTrue(all.suffix(13).allSatisfy { $0.value(forHTTPHeaderField: "Cache-Control") == "no-cache" })
+        XCTAssertEqual(options.editions?.count, 12)
+        XCTAssertFalse(options.editions!.contains { $0.source.id == "s2" })
+        await search.all("电影", sources: sources, refresh: false)
+        let after = await client.captured()
+        XCTAssertEqual(after.count, 26)
+        XCTAssertFalse(search.matches.contains { $0.source.id == "s2" })
+    }
+}

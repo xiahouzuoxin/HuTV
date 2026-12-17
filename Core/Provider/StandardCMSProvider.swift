@@ -36,7 +36,11 @@ struct StandardCMSProvider: ContentProvider {
     }
 
     func search(keyword: String) async throws -> [MediaItem] {
-        let response: CMSResponse = try await request(["ac": "detail", "wd": keyword])
+        try await search(keyword: keyword, refresh: false)
+    }
+
+    func search(keyword: String, refresh: Bool) async throws -> [MediaItem] {
+        let response: CMSResponse = try await request(["ac": "detail", "wd": keyword], refresh: refresh)
         return response.list.map(mediaItem)
     }
 
@@ -78,7 +82,7 @@ struct StandardCMSProvider: ContentProvider {
                   posterURL: URL(string: vod.picture), detailID: vod.id, year: vod.year, category: vod.category, rating: vod.rating)
     }
 
-    private func request<T: Decodable>(_ query: [String: String]) async throws -> T {
+    private func request<T: Decodable>(_ query: [String: String], refresh: Bool = false) async throws -> T {
         guard var components = URLComponents(string: source.api) else { throw ProviderError.invalidURL }
         var items = components.queryItems ?? []
         for (name, value) in query {
@@ -88,6 +92,10 @@ struct StandardCMSProvider: ContentProvider {
         components.queryItems = items
         guard let url = components.url else { throw ProviderError.invalidURL }
         var request = URLRequest(url: url)
+        if refresh {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, _) = try await client.data(for: request, maximumBytes: maxBytes)

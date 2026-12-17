@@ -110,6 +110,6 @@ struct TitleLookup: View {
             }
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-        .task { if search.matches.isEmpty { await search.start(title, sources: store.cinemaSources) } }
+        .task { if search.matches.isEmpty { await search.start(title, sources: store.cinemaSources, matching: true) } }
     }
 }
