@@ -5,6 +5,7 @@ import {
   ranked,
   mergeSources,
   searchItems,
+  cachedTitle,
   resetSourceData,
   clearSourceCache,
   score,
@@ -236,8 +237,21 @@ export default function App() {
   }, [combined]);
   const lookup = useRef<AbortController | null>(null);
   const scroll = useRef(0);
+  const checkedSources = useRef(new Set<string>());
+  const expansion = useRef<AbortController | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [extraVersions, setExtraVersions] = useState<Edition[]>([]);
+  const [expanding, setExpanding] = useState(false);
+  const [remainingSources, setRemainingSources] = useState<Source[]>([]);
   const closeDetail = () => {
     lookup.current?.abort();
+    expansion.current?.abort();
+    expansion.current = null;
+    checkedSources.current = new Set();
+    setExpanded(false);
+    setExpanding(false);
+    setExtraVersions([]);
+    setRemainingSources([]);
     detailController.current?.abort();
     setPending(null);
     setEditions([]);
@@ -457,6 +471,7 @@ export default function App() {
     window.scrollTo(0, 0);
     const c = new AbortController();
     lookup.current = c;
+    setMatching(true);
     const recent = library.history.find(
       (h) =>
         !h.live &&
@@ -476,6 +491,7 @@ export default function App() {
       c.signal,
       async (source) => {
         try {
+          checkedSources.current.add(source.id);
           const items = await searchItems(source, pick.title, c.signal);
           if (c.signal.aborted) return;
           const first = !matches.length;
@@ -495,6 +511,7 @@ export default function App() {
       () => matches.length >= 2,
       !smart
     );
+    if (!c.signal.aborted) setMatching(false);
     if (!c.signal.aborted && !matches.length)
       setDetailError(
         !enabledCMS.length
@@ -517,6 +534,7 @@ export default function App() {
     const c = new AbortController();
     const matches: Edition[] = [{ movie: anchor, source: detail!.source }];
     setEditions([...matches]);
+    setMatching(true);
     void batches(
       ranked(
         enabledCMS.filter((s) => s.id !== detail!.source.id),
@@ -526,6 +544,7 @@ export default function App() {
       c.signal,
       async (source) => {
         try {
+          checkedSources.current.add(source.id);
           const items = await searchItems(source, anchor.title, c.signal);
           if (c.signal.aborted) return;
           for (const movie of items) {
@@ -543,7 +562,9 @@ export default function App() {
       },
       () => matches.length >= 3,
       !smart
-    );
+    ).finally(() => {
+      if (!c.signal.aborted) setMatching(false);
+    });
     return () => c.abort();
   }, [!!anchor, view]);
   const openingKey = detail ? recordKey(detail.source, detail.movie) : '';
@@ -647,10 +668,10 @@ export default function App() {
   }, [selectedResult, results]);
   const versions = useMemo(() => {
     if (!detail || detail.live) return [];
-    return mergeEditions(editions, resultEditions, [
+    return mergeEditions(editions, resultEditions, extraVersions, [
       { movie: detail.movie, source: detail.source },
     ]);
-  }, [editions, resultEditions, detail?.source, detail?.movie]);
+  }, [editions, resultEditions, extraVersions, detail?.source, detail?.movie]);
 
   // A keyword search can stop on two unrelated hits. Only supplement a lone
   // result, after the original batch settles. Never fan out to every provider.
@@ -667,6 +688,7 @@ export default function App() {
     setMatching(true);
     void concurrent(candidates, library.settings.concurrency, c.signal, async (source) => {
       try {
+        checkedSources.current.add(source.id);
         const items = await searchItems(source, anchor.title, c.signal);
         if (c.signal.aborted) return;
         const extra = items
@@ -692,6 +714,111 @@ export default function App() {
     smart,
     enabledCMS,
     library.settings.concurrency,
+  ]);
+
+  // An expanded picker is a request for more choices. Keep this work scoped
+  // to the detail page, independent of playback and manual source switches.
+  const extendSources = async (
+    anchor: Movie,
+    candidates: Source[],
+    c: AbortController,
+    count = 5
+  ) => {
+    if (c.signal.aborted) return;
+    const batch = candidates.slice(0, count);
+    setRemainingSources(candidates.slice(batch.length));
+    setExpanding(true);
+    try {
+      await concurrent(batch, library.settings.concurrency, c.signal, async (source) => {
+        try {
+          const items = await searchItems(source, anchor.title, c.signal);
+          if (c.signal.aborted) return;
+          const found = items
+            .filter((movie) => sameEdition(anchor, movie))
+            .map((movie) => ({ source, movie }));
+          if (found.length) setExtraVersions((old) => mergeEditions(old, found));
+        } catch {
+          // One unavailable provider must not interrupt playback.
+        }
+      });
+    } finally {
+      if (!c.signal.aborted) setExpanding(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      !expanded ||
+      !detail ||
+      detail.live ||
+      detailLoading ||
+      matching ||
+      (view === 'search' && searching) ||
+      expansion.current
+    )
+      return;
+    const c = new AbortController();
+    expansion.current = c;
+    const anchor = detail.movie;
+    const checked = new Set(checkedSources.current);
+    for (const version of versions) checked.add(version.source.id);
+    if (view === 'search' && keyword === anchor.title) {
+      for (const r of results) if (r.status === 'done') checked.add(r.source.id);
+    }
+    // A previous keyword search can have found the same film under a shorter query.
+    const known = results.flatMap((result) => {
+      const source = enabledCMS.find(
+        (s) => s.id === result.source.id && sourceKey(s) === sourceKey(result.source)
+      );
+      if (!source || checked.has(source.id)) return [];
+      const items = result.items.filter((movie) => sameEdition(anchor, movie));
+      if (items.length) checked.add(source.id);
+      return items.map((movie) => ({ source, movie }));
+    });
+    const candidates = enabledCMS.filter((s) => !checked.has(s.id));
+    setExpanding(true);
+    void Promise.all(
+      candidates.map(async (source) => ({
+        source,
+        items: await cachedTitle(source, anchor.title),
+      }))
+    ).then((rows) => {
+      if (c.signal.aborted) return;
+      const cached = rows.flatMap(({ source, items }) =>
+        (items ?? [])
+          .filter((movie) => sameEdition(anchor, movie))
+          .map((movie) => ({ source, movie }))
+      );
+      setExtraVersions(mergeEditions(known, cached));
+      const untried = rows.filter((row) => !row.items).map((row) => row.source);
+      const preferred = ranked(untried);
+      const remaining = [...preferred, ...untried.filter((s) => !preferred.includes(s))];
+      // The single-result search already ran its own supplemental batch.
+      if (
+        smart &&
+        versions.length > 1 &&
+        versions.length + known.length + cached.length < 5 &&
+        checkedSources.current.size <= 3 &&
+        preferred.length
+      ) {
+        void extendSources(anchor, remaining, c, Math.min(5, preferred.length));
+      } else {
+        setRemainingSources(remaining);
+        setExpanding(false);
+      }
+    });
+  }, [
+    expanded,
+    detail,
+    detailLoading,
+    matching,
+    searching,
+    view,
+    versions,
+    enabledCMS,
+    keyword,
+    results,
+    smart,
   ]);
 
   const selectMode = (isManual: boolean) => {
@@ -819,7 +946,7 @@ export default function App() {
             navigate('library');
           }}
         >
-          <img src="/app-icon.png" alt="" />
+          <img src="/hutv.svg" alt="" />
           <span>
             HuTV<small>WEB PLAYER</small>
           </span>
@@ -866,6 +993,7 @@ export default function App() {
             <Menu size={22} />
           </button>
           <button className="wordmark" onClick={() => navigate('library')}>
+            <img src="/hutv.svg" alt="" width="34" height="34" />
             HuTV
           </button>
           <nav className="cinema-nav">
@@ -1039,7 +1167,10 @@ export default function App() {
                 />
               )}
               {!detail.live && (
-                <details className="playback-options">
+                <details
+                  className="playback-options"
+                  onToggle={(e) => setExpanded(e.currentTarget.open)}
+                >
                   <summary>
                     播放选项 <small>{manual ? '手动选线' : '自动换线'}</small>
                     <ChevronDown size={15} />
@@ -1061,12 +1192,33 @@ export default function App() {
                     </button>
                     {versions.length === 1 && lines.length <= 1 && (
                       <small role="status">
-                        {matching || (view === 'search' && searching)
+                        {matching || expanding || (view === 'search' && searching)
                           ? '正在查找备用片源…'
                           : detailLoading
                           ? '正在加载线路…'
                           : '暂无备用线路'}
                       </small>
+                    )}
+                  </div>
+                  <div className="source-summary">
+                    <span>
+                      {versions.length} 个版本 · 当前源 {lines.length} 条线路
+                    </span>
+                    {expanding || matching || (view === 'search' && searching) ? (
+                      <span role="status">正在匹配片源…</span>
+                    ) : (
+                      remainingSources.length > 0 && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => {
+                            if (expansion.current)
+                              void extendSources(detail.movie, remainingSources, expansion.current);
+                          }}
+                        >
+                          查找更多片源
+                        </button>
+                      )
                     )}
                   </div>
                   <div className="tabs editions" aria-label="播放版本">
@@ -1141,11 +1293,11 @@ export default function App() {
                     <section className="detail-card">
                       <img
                         className="detail-poster"
-                        src={detail.movie.poster || '/app-icon.png'}
+                        src={detail.movie.poster || '/hutv.svg'}
                         alt={detail.movie.title}
                         referrerPolicy="no-referrer"
                         onError={(e) => {
-                          e.currentTarget.src = '/app-icon.png';
+                          e.currentTarget.src = '/hutv.svg';
                         }}
                       />
                       <div className="detail-copy">
@@ -1272,11 +1424,11 @@ export default function App() {
                         }
                       >
                         <img
-                          src={h.movie.poster || '/app-icon.png'}
+                          src={h.movie.poster || '/hutv.svg'}
                           alt=""
                           referrerPolicy="no-referrer"
                           onError={(e) => {
-                            e.currentTarget.src = '/app-icon.png';
+                            e.currentTarget.src = '/hutv.svg';
                           }}
                         />
                         <div>
@@ -1950,7 +2102,7 @@ export default function App() {
                   </div>
                 </section>
                 <section className="settings-card about-card">
-                  <img src="/app-icon.png" alt="" />
+                  <img src="/hutv.svg" alt="" />
                   <h2>HuTV Web</h2>
                   <p>简单连接，自由观看。</p>
                   <span>独立网页版本 · 0.1.0</span>
